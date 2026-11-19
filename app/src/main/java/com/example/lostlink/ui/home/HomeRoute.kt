@@ -278,6 +278,9 @@ fun HomeRoute(
                                 onSearchActive = { active ->
                                     if (active) selected = 1
                                 },
+                                onSearchCriteriaChanged = model::updateSearchCriteria,
+                                onSearchRetry = model::retrySearch,
+                                onSearchMore = model::loadMoreSearch,
                                 onToggleSave = { post ->
                                     model.toggleSavePost(post.id, post.title) { msg ->
                                         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
