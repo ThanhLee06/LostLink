@@ -47,6 +47,7 @@ fun HomeScreen(
     onSearchCriteriaChanged: ((String, HomePostFilter, List<String>, List<String>, HomeTimeFilter, Boolean) -> Unit)? = null,
     onSearchRetry: (() -> Unit)? = null,
     onSearchMore: (() -> Unit)? = null,
+    onToggleSave: ((HomePost) -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     var search by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
@@ -359,7 +360,15 @@ fun HomeScreen(
                     }
                 }
                 items(state.search.posts, key = { "search:${it.id}" }, contentType = { "post-card" }) { post ->
-                    HomePostCard(post, if (canOpenPosts) ({ onPost(post.id) }) else null)
+                    HomePostCard(
+                        post = post,
+                        onClick = if (canOpenPosts) ({ onPost(post.id) }) else null,
+                        isSaved = post.id in state.savedPostIds,
+                        isSavePending = post.id in state.pendingSavePostIds,
+                        onToggleSave = if (onToggleSave != null && state.allowed) {
+                            { onToggleSave(post) }
+                        } else null,
+                    )
                 }
                 if (state.search.hasMore) {
                     item(key = "search-more") {
@@ -436,7 +445,15 @@ fun HomeScreen(
                     }
                 }
                 items(visible, key = { "post:${it.id}" }, contentType = { "post-card" }) { post ->
-                    HomePostCard(post, if (canOpenPosts) ({ onPost(post.id) }) else null)
+                    HomePostCard(
+                        post = post,
+                        onClick = if (canOpenPosts) ({ onPost(post.id) }) else null,
+                        isSaved = post.id in state.savedPostIds,
+                        isSavePending = post.id in state.pendingSavePostIds,
+                        onToggleSave = if (onToggleSave != null && state.allowed) {
+                            { onToggleSave(post) }
+                        } else null,
+                    )
                 }
                 if (state.posts.isNotEmpty() || state.hasMore) {
                     item(key = "pagination") {
