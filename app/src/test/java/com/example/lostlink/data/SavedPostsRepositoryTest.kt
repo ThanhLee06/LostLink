@@ -269,4 +269,111 @@ class SavedPostsRepositoryTest {
         assertEquals("Không thể kết nối máy chủ.", vm.state.value.error)
         assertTrue(vm.state.value.items.isEmpty())
     }
+
+    @Test
+    fun savedPostsViewModel_mapsAllFourLifecycleStatesOpenResolvedHiddenDeleted() = runTest(testDispatcher) {
+        val backend = FakeSavedPostsBackend()
+        backend.availablePosts["open-1"] = samplePost("open-1", title = "Chìa khóa", status = "OPEN")
+        backend.availablePosts["res-1"] = samplePost("res-1", title = "Thẻ sinh viên", status = "RESOLVED")
+        backend.availablePosts["hid-1"] = samplePost("hid-1", title = "Bài bị ẩn", moderationStatus = "HIDDEN")
+        // "del-1" does not exist in availablePosts (deleted)
+        backend.savedByUser["uid-1"] = linkedMapOf(
+            "del-1" to SavedPostEntry("del-1", 1L),
+            "hid-1" to SavedPostEntry("hid-1", 2L),
+            "res-1" to SavedPostEntry("res-1", 3L),
+            "open-1" to SavedPostEntry("open-1", 4L),
+        )
+        val repo = SavedPostsRepository(backend = backend, activeUidProvider = { "uid-1" })
+        val vm = SavedPostsViewModel(repository = repo)
+
+        vm.bindUser("uid-1")
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        val items = vm.state.value.items
+        assertEquals(4, items.size)
+
+        val openItem = items[0] as SavedPostItem.Available
+        assertEquals("open-1", openItem.post.id)
+        assertTrue(openItem.post.isActive)
+        assertFalse(openItem.post.isResolved)
+
+        val resolvedItem = items[1] as SavedPostItem.Available
+        assertEquals("res-1", resolvedItem.post.id)
+        assertTrue(resolvedItem.post.isResolved)
+
+        assertTrue(items[2] is SavedPostItem.Unavailable)
+        assertEquals("hid-1", items[2].postId)
+
+        assertTrue(items[3] is SavedPostItem.Unavailable)
+        assertEquals("del-1", items[3].postId)
+    }
+
+    @Test
+    fun retryAfterNetworkFailure_succeedsWithoutDuplicatesAndSyncsSavedPostsViewModel() = runTest(testDispatcher) {
+        val backend = FakeSavedPostsBackend()
+        backend.availablePosts["p1"] = samplePost("p1", title = "Balo xám")
+        val repo = SavedPostsRepository(backend = backend, activeUidProvider = { "uid-1" })
+        val vm = SavedPostsViewModel(repository = repo)
+        vm.bindUser("uid-1")
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Mất mạng khi bấm thích -> thất bại, rollback, không kẹt pending
+        backend.failNextSaveWith = IllegalStateException("Không thể kết nối máy chủ.")
+        val failRes = repo.toggleSave("p1", "Balo xám")
+        assertTrue(failRes.isFailure)
+        assertFalse("p1" in repo.savedPostIds.value)
+        assertFalse("p1" in repo.pendingPostIds.value)
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertTrue(vm.state.value.items.isEmpty())
+
+        // Có mạng trở lại -> thử lại thành công và không trùng dữ liệu
+        val retryRes = repo.toggleSave("p1", "Balo xám")
+        assertTrue(retryRes.isSuccess)
+        assertTrue("p1" in repo.savedPostIds.value)
+        assertEquals(1, backend.savedByUser["uid-1"]?.size)
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(listOf("p1"), vm.state.value.items.map { it.postId })
+
+        // Bỏ lưu thất bại trên SavedPostsViewModel -> actionError có nút Thử lại -> thử lại thành công
+        backend.failNextUnsaveWith = IllegalStateException("Mất kết nối.")
+        vm.toggleSave("p1")
+        testDispatcher.scheduler.advanceUntilIdle()
+        val actionErr = vm.state.value.actionError
+        assertTrue(actionErr != null)
+        assertTrue("p1" in repo.savedPostIds.value)
+
+        vm.retryFailedAction(actionErr!!)
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertFalse("p1" in repo.savedPostIds.value)
+        assertTrue(vm.state.value.items.isEmpty())
+    }
+
+    @Test
+    fun slowNetwork_locksPendingWithoutStuckStateAndRecoversOnTimeout() = runTest(testDispatcher) {
+        val backend = FakeSavedPostsBackend()
+        backend.availablePosts["p1"] = samplePost("p1", title = "Tai nghe")
+        val slowGate = CompletableDeferred<Unit>()
+        backend.saveGate = slowGate
+        val repo = SavedPostsRepository(backend = backend, activeUidProvider = { "uid-1" })
+
+        // Bấm thích khi mạng yếu/chậm -> optimistic UI đổi ngay và khóa pending theo postId
+        val slowRequest = async { repo.toggleSave("p1", "Tai nghe") }
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertTrue("p1" in repo.savedPostIds.value)
+        assertTrue("p1" in repo.pendingPostIds.value)
+
+        // Bấm liên tục khi mạng đang chậm -> bị chặn, không gửi request trùng
+        val duplicateTap = repo.toggleSave("p1", "Tai nghe")
+        assertTrue(duplicateTap.isFailure)
+        assertTrue(duplicateTap.exceptionOrNull() is SaveInProgressException)
+        assertEquals(1, backend.saveCallCount)
+
+        // Giả lập mạng quá chậm dẫn tới timeout/lỗi -> khôi phục trạng thái và mở khóa pending
+        backend.failNextSaveWith = IllegalStateException("Lưu bài đăng quá thời gian chờ. Vui lòng thử lại.")
+        slowGate.complete(Unit)
+        val result = slowRequest.await()
+        assertTrue(result.isFailure)
+        assertFalse("p1" in repo.savedPostIds.value)
+        assertFalse("p1" in repo.pendingPostIds.value)
+    }
 }

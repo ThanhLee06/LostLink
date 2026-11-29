@@ -590,6 +590,25 @@ service cloud.firestore {
         && request.auth.uid == userId;
     }
 
+    match /users/{userId}/fcmTokens/{installationId} {
+      allow read: if isVerifiedStudent() && request.auth.uid == userId;
+      allow create, update: if isVerifiedStudent()
+        && isAccountActive()
+        && request.auth.uid == userId
+        && installationId.size() >= 1
+        && installationId.size() <= 128
+        && request.resource.data.keys().hasOnly(['token', 'platform', 'enabled', 'updatedAt'])
+        && request.resource.data.keys().hasAll(['token', 'platform', 'enabled', 'updatedAt'])
+        && request.resource.data.token is string
+        && request.resource.data.token.trim().size() >= 1
+        && request.resource.data.platform == 'android'
+        && request.resource.data.enabled is bool
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if isVerifiedStudent()
+        && isAccountActive()
+        && request.auth.uid == userId;
+    }
+
     // ─── saved_posts (reserved for Task 9) ───────────────────────────────────
 
     match /saved_posts/{userId}/items/{postId} {

@@ -20,8 +20,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
+import com.example.lostlink.data.FcmTokenRepository
 import com.example.lostlink.data.FirebaseAccountRepository
+import com.example.lostlink.notification.LostLinkMessagingService
+import com.example.lostlink.notification.NotificationHelper
 import com.example.lostlink.ui.auth.AuthScreen
+import kotlinx.coroutines.launch
 import com.example.lostlink.ui.home.HomeRoute
 import com.example.lostlink.ui.home.HomeViewModel
 import com.example.lostlink.ui.home.HomeTheme
@@ -39,6 +44,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        LostLinkMessagingService.checkMessagingAndFetchToken()
         pendingPostId = intent.getStringExtra(PostDetailNavigation.EXTRA_POST_ID)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
@@ -52,9 +58,13 @@ class MainActivity : ComponentActivity() {
             val auth = remember { FirebaseAuth.getInstance() }
             fun activeAccount() = accounts.currentUserId.takeIf { accounts.isUserLoggedInAndVerified }
             var accountId by remember { mutableStateOf(activeAccount()) }
+            var signingOut by remember { mutableStateOf(false) }
             DisposableEffect(auth) {
                 fun updateAccount() {
                     val next = activeAccount()
+                    if (next != accountId) {
+                        NotificationHelper.cancelAllNotifications(applicationContext)
+                    }
                     postFormModel.bindUser(next)
                     accountId = next
                 }
@@ -145,13 +155,32 @@ class MainActivity : ComponentActivity() {
                         },
                         onReturnHome = ::closeDetail,
                         onSignOut = {
-                            closeDetail()
-                            isCreatingPost = false
-                            editingPost = null
-                            pendingPostId = null
-                            intent.removeExtra(PostDetailNavigation.EXTRA_POST_ID)
-                            accounts.signOut()
-                            accountId = null
+                            if (!signingOut) {
+                                signingOut = true
+                                val uidToRevoke = accountId ?: accounts.currentUserId
+                                closeDetail()
+                                isCreatingPost = false
+                                editingPost = null
+                                pendingPostId = null
+                                intent.removeExtra(PostDetailNavigation.EXTRA_POST_ID)
+                                lifecycleScope.launch {
+                                    try {
+                                        FcmTokenRepository.getInstance(applicationContext)
+                                            .signOutWithTokenCleanup(
+                                                expectedUid = uidToRevoke,
+                                                onClearLocalNotifications = {
+                                                    NotificationHelper.cancelAllNotifications(applicationContext)
+                                                },
+                                                onSignOutAuth = {
+                                                    accounts.signOut()
+                                                    accountId = null
+                                                },
+                                            )
+                                    } finally {
+                                        signingOut = false
+                                    }
+                                }
+                            }
                         }
                     )
                 }

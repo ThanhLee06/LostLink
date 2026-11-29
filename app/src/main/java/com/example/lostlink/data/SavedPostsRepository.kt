@@ -3,6 +3,7 @@ package com.example.lostlink.data
 import android.util.Log
 import com.example.lostlink.ui.home.HomePost
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -76,7 +77,10 @@ class FirestoreSavedPostsBackend(
                 val entries = snapshot?.documents.orEmpty().mapNotNull { doc ->
                     val postId = (doc.getString("postId") ?: doc.id).trim()
                     if (postId.isBlank()) return@mapNotNull null
-                    val savedAt = doc.getTimestamp("savedAt")?.toDate()?.time ?: 0L
+                    val savedAt = doc.getTimestamp(
+                        "savedAt",
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                    )?.toDate()?.time ?: 0L
                     SavedPostEntry(
                         postId = postId,
                         savedAtMillis = savedAt,

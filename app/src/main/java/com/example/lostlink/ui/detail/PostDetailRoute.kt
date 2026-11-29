@@ -1,11 +1,13 @@
 
 package com.example.lostlink.ui.detail
 
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.*
-import androidx.compose.ui.platform.LocalContext
 import com.example.lostlink.ui.home.HomePost
+import kotlinx.coroutines.launch
 
 @Composable
 fun PostDetailRoute(
@@ -33,7 +35,24 @@ fun PostDetailRoute(
     } ?: PostDetailState(postId, DetailStatus.LOADING)
 
     val activeUid = currentUserId ?: model.currentUserId
-    val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
+
+    fun attemptToggleSave() {
+        model.toggleSave { msg ->
+            coroutineScope.launch {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                val result = snackbarHostState.showSnackbar(
+                    message = msg,
+                    actionLabel = "Thử lại",
+                    duration = SnackbarDuration.Short,
+                )
+                if (result == SnackbarResult.ActionPerformed) {
+                    attemptToggleSave()
+                }
+            }
+        }
+    }
 
     PostDetailScreen(
         state = visible,
@@ -42,11 +61,8 @@ fun PostDetailRoute(
         onEditPost = onEditPost,
         currentUserId = activeUid,
         onPostChanged = onPostChanged,
-        onToggleSave = {
-            model.toggleSave { msg ->
-                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-            }
-        },
+        onToggleSave = ::attemptToggleSave,
+        snackbarHostState = snackbarHostState,
     )
 }
 

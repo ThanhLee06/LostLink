@@ -1,6 +1,5 @@
 package com.example.lostlink.ui.saved
 
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -25,6 +24,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -35,9 +38,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -61,18 +64,26 @@ fun SavedPostsScreen(
 ) {
     val observedState by viewModel.state.collectAsState()
     val state = if (viewModel.isBoundTo(currentUserId)) observedState else SavedPostsState()
-    val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
+    val snackbarHostState = remember { SnackbarHostState() }
 
     DisposableEffect(currentUserId) {
         viewModel.bindUser(currentUserId)
         onDispose { }
     }
 
-    LaunchedEffect(state.userMessage) {
-        state.userMessage?.let { msg ->
-            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-            viewModel.clearUserMessage()
+    LaunchedEffect(state.actionError) {
+        val actionErr = state.actionError ?: return@LaunchedEffect
+        snackbarHostState.currentSnackbarData?.dismiss()
+        val result = snackbarHostState.showSnackbar(
+            message = actionErr.message,
+            actionLabel = "Thử lại",
+            duration = SnackbarDuration.Short,
+        )
+        if (result == SnackbarResult.ActionPerformed) {
+            viewModel.retryFailedAction(actionErr)
+        } else {
+            viewModel.clearActionError()
         }
     }
 
@@ -81,6 +92,7 @@ fun SavedPostsScreen(
     Scaffold(
         modifier = modifier.fillMaxSize().testTag("saved-posts-screen"),
         containerColor = colors.background,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text("Tin đã lưu", fontWeight = FontWeight.Bold) },

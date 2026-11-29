@@ -144,6 +144,29 @@ describe('Remaining B0 collections & catch-all rules (Contract §3.2, §3.4–§
       setDoc(doc(db2, 'saved_posts', 'student-1', 'items', 'p-2'), { postId: 'p-2' })
     );
 
+    // fcmTokens subcollection: exact 4-field schema & owner isolation
+    const { serverTimestamp } = require('@firebase/firestore');
+    await assertSucceeds(
+      setDoc(doc(db1, 'users', 'student-1', 'fcmTokens', 'fid-1'), {
+        token: 'fcm_tok_123',
+        platform: 'android',
+        enabled: true,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      setDoc(doc(db1, 'users', 'student-1', 'fcmTokens', 'fid-1'), {
+        token: 'fcm_tok_123',
+        platform: 'android',
+        enabled: true,
+        extraField: 'not_allowed',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      getDoc(doc(db2, 'users', 'student-1', 'fcmTokens', 'fid-1'))
+    );
+
     // Catch-all deny
     await assertFails(getDoc(doc(db1, 'unknown_collection', 'doc-1')));
     await assertFails(

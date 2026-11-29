@@ -49,57 +49,66 @@ fun PostDetailScreen(
     currentUserId: String? = null,
     onPostChanged: ((postId: String, action: String) -> Unit)? = null,
     onToggleSave: (() -> Unit)? = null,
+    snackbarHostState: SnackbarHostState? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val activeUserId = currentUserId ?: remember { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid }
     val isOwner = state.detail != null && state.detail.post.authorId.isNotBlank() && state.detail.post.authorId == activeUserId
 
-    Column(Modifier.fillMaxSize().background(colors.background).testTag("post-detail")) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack, modifier = Modifier.size(HomeTokens.Target)
-                .semantics { contentDescription = "Quay lại trang chủ" }) {
-                LineIcon(HomeIcon.BACK, colors.onSurface, Modifier.size(24.dp))
-            }
-            Text("Chi tiết tin", style = MaterialTheme.typography.titleMedium, color = colors.onSurface,
-                textAlign = TextAlign.Center, modifier = Modifier.weight(1f).semantics { heading() })
-            if (isOwner && onEditPost != null && state.detail?.post?.isHidden != true) {
-                TextButton(onClick = { state.detail?.post?.let { onEditPost(it) } }) {
-                    Text("Chỉnh sửa", color = colors.primary, fontWeight = FontWeight.Bold)
+    Box(Modifier.fillMaxSize().background(colors.background).testTag("post-detail")) {
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack, modifier = Modifier.size(HomeTokens.Target)
+                    .semantics { contentDescription = "Quay lại trang chủ" }) {
+                    LineIcon(HomeIcon.BACK, colors.onSurface, Modifier.size(24.dp))
+                }
+                Text("Chi tiết tin", style = MaterialTheme.typography.titleMedium, color = colors.onSurface,
+                    textAlign = TextAlign.Center, modifier = Modifier.weight(1f).semantics { heading() })
+                if (isOwner && onEditPost != null && state.detail?.post?.isHidden != true) {
+                    TextButton(onClick = { state.detail?.post?.let { onEditPost(it) } }) {
+                        Text("Chỉnh sửa", color = colors.primary, fontWeight = FontWeight.Bold)
+                    }
+                }
+                if (onToggleSave != null && state.status == DetailStatus.READY && state.detail != null) {
+                    IconButton(
+                        onClick = onToggleSave,
+                        enabled = !state.isSavePending,
+                        modifier = Modifier
+                            .size(HomeTokens.Target)
+                            .testTag("detail-save-button")
+                            .semantics {
+                                contentDescription = if (state.isSaved) "Bỏ thích bài đăng" else "Thích bài đăng"
+                            },
+                    ) {
+                        Icon(
+                            imageVector = if (state.isSaved) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                            contentDescription = null,
+                            tint = if (state.isSaved) Color(0xFFE53935) else colors.onSurfaceVariant,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                } else if (!(isOwner && onEditPost != null && state.detail?.post?.isHidden != true)) {
+                    Spacer(Modifier.width(HomeTokens.Target))
                 }
             }
-            if (onToggleSave != null && state.status == DetailStatus.READY && state.detail != null) {
-                IconButton(
-                    onClick = onToggleSave,
-                    enabled = !state.isSavePending,
-                    modifier = Modifier
-                        .size(HomeTokens.Target)
-                        .testTag("detail-save-button")
-                        .semantics {
-                            contentDescription = if (state.isSaved) "Bỏ thích bài đăng" else "Thích bài đăng"
-                        },
-                ) {
-                    Icon(
-                        imageVector = if (state.isSaved) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
-                        contentDescription = null,
-                        tint = if (state.isSaved) Color(0xFFE53935) else colors.onSurfaceVariant,
-                        modifier = Modifier.size(24.dp),
-                    )
+            Box(Modifier.weight(1f)) {
+                when (state.status) {
+                    DetailStatus.IDLE, DetailStatus.LOADING -> Column(Modifier.fillMaxSize().padding(24.dp)
+                        .semantics { liveRegion = LiveRegionMode.Polite }, horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically)) {
+                        CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
+                        Text("Đang tải bài đăng…", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    DetailStatus.READY -> state.detail?.let { detail -> key(detail.post.id) { DetailContent(detail, activeUserId, onEditPost, onPostChanged, onBack, onRetry) } }
+                    else -> DetailFailure(state, onBack, onRetry)
                 }
-            } else if (!(isOwner && onEditPost != null && state.detail?.post?.isHidden != true)) {
-                Spacer(Modifier.width(HomeTokens.Target))
             }
         }
-        Box(Modifier.weight(1f)) {
-            when (state.status) {
-                DetailStatus.IDLE, DetailStatus.LOADING -> Column(Modifier.fillMaxSize().padding(24.dp)
-                    .semantics { liveRegion = LiveRegionMode.Polite }, horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically)) {
-                    CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
-                    Text("Đang tải bài đăng…", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-                }
-                DetailStatus.READY -> state.detail?.let { detail -> key(detail.post.id) { DetailContent(detail, activeUserId, onEditPost, onPostChanged, onBack, onRetry) } }
-                else -> DetailFailure(state, onBack, onRetry)
-            }
+        if (snackbarHostState != null) {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
         }
     }
 }
