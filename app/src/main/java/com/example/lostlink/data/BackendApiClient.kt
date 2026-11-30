@@ -84,6 +84,43 @@ data class AccountDeletionResult(
     val deletionStatus: String,
     val created: Boolean,
 )
+
+data class MatchCounterpart(
+    val postId: String,
+    val title: String,
+    val type: String,
+    val status: String,
+    val categoryId: String,
+    val areaId: String,
+    val location: String,
+    val createdAtMillis: Long,
+    val imageUrl: String?,
+    val authorName: String,
+    val allowContact: Boolean,
+    val contactEmail: String?,
+)
+
+data class MatchSuggestion(
+    val matchId: String,
+    val pairKey: String,
+    val postId: String,
+    val status: String,
+    val myResponse: String?,
+    val counterpartResponse: String?,
+    val score: Double,
+    val counterpart: MatchCounterpart,
+    val counterpartActive: Boolean,
+    val counterpartUnavailableReason: String?,
+)
+
+data class MatchFeedbackResult(
+    val matchId: String,
+    val postId: String,
+    val status: String,
+    val myResponse: String,
+    val contactEmail: String?,
+    val allowContact: Boolean,
+)
 class BackendApiException(
     val statusCode: Int,
     val code: String?,
@@ -391,6 +428,113 @@ class BackendApiClient(
                 parsedResult ?: throw (lastException ?: IOException("Không thể kết nối đến máy chủ backend."))
             }
         }
+
+    /** GET /api/v1/posts/{postId}/matches — lấy danh sách gợi ý ghép cặp cho chủ bài. */
+    suspend fun getPostMatches(postId: String, refresh: Boolean = false): Result<List<MatchSuggestion>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val cleanPostId = postId.trim()
+                require(cleanPostId.isNotEmpty()) { "postId không được để trống." }
+                val root = requireConfiguredUrl()
+                val token = tokenProvider()
+                val encodedId = URLEncoder.encode(cleanPostId, Charsets.UTF_8.name()).replace("+", "%20")
+                val url = if (refresh) "$root/api/v1/posts/$encodedId/matches?refresh=true"
+                else "$root/api/v1/posts/$encodedId/matches"
+                val request = Request.Builder()
+                    .url(url)
+                    .get()
+                    .addHeader("Authorization", "Bearer $token")
+                    .build()
+
+                awaitCall(client.newCall(request)).use { response ->
+                    val body = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        throw parseApiError(response.code, body, response.header("X-Trace-Id"))
+                    }
+                    val json = SimpleJson.parseObject(body)
+                    val rawItems = (json["items"] as? List<*>)?.filterIsInstance<Map<String, Any?>>().orEmpty()
+                    rawItems.mapNotNull { item ->
+                        val matchId = SimpleJson.stringValue(item, "matchId").trim()
+                        val cpMap = SimpleJson.objectValue(item, "counterpart") ?: return@mapNotNull null
+                        val cpPostId = SimpleJson.stringValue(cpMap, "postId").trim()
+                        val cpTitle = SimpleJson.stringValue(cpMap, "title").trim()
+                        if (matchId.isEmpty() || cpPostId.isEmpty() || cpTitle.isEmpty()) return@mapNotNull null
+                        val imgRaw = SimpleJson.stringValue(cpMap, "imageUrl").trim()
+                        val emailRaw = SimpleJson.stringValue(cpMap, "contactEmail").trim()
+                        val reasonRaw = SimpleJson.stringValue(item, "counterpartUnavailableReason").trim()
+                        MatchSuggestion(
+                            matchId = matchId,
+                            pairKey = SimpleJson.stringValue(item, "pairKey", matchId).trim(),
+                            postId = SimpleJson.stringValue(item, "postId", cleanPostId).trim(),
+                            status = SimpleJson.stringValue(item, "status", "PENDING").trim(),
+                            myResponse = SimpleJson.stringValue(item, "myResponse").trim().takeIf { it.isNotEmpty() },
+                            counterpartResponse = SimpleJson.stringValue(item, "counterpartResponse").trim().takeIf { it.isNotEmpty() },
+                            score = (item["score"] as? Number)?.toDouble() ?: 0.0,
+                            counterpart = MatchCounterpart(
+                                postId = cpPostId,
+                                title = cpTitle,
+                                type = SimpleJson.stringValue(cpMap, "type", "FOUND").trim(),
+                                status = SimpleJson.stringValue(cpMap, "status", "OPEN").trim(),
+                                categoryId = SimpleJson.stringValue(cpMap, "categoryId").trim(),
+                                areaId = SimpleJson.stringValue(cpMap, "areaId").trim(),
+                                location = SimpleJson.stringValue(cpMap, "location").trim(),
+                                createdAtMillis = parseIsoMillis(SimpleJson.stringValue(cpMap, "createdAt")),
+                                imageUrl = imgRaw.takeIf { it.startsWith("https://") },
+                                authorName = SimpleJson.stringValue(cpMap, "authorName").trim(),
+                                allowContact = cpMap["allowContact"] as? Boolean ?: false,
+                                contactEmail = emailRaw.takeIf { it.isNotEmpty() },
+                            ),
+                            counterpartActive = item["counterpartActive"] as? Boolean ?: true,
+                            counterpartUnavailableReason = reasonRaw.takeIf { it.isNotEmpty() },
+                        )
+                    }
+                }
+            }
+        }
+
+    /** POST /api/v1/matches/{matchId}/feedback — xác nhận hoặc bỏ qua cặp gợi ý. */
+    suspend fun submitMatchFeedback(
+        matchId: String,
+        postId: String,
+        action: String,
+    ): Result<MatchFeedbackResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanMatchId = matchId.trim()
+            val cleanPostId = postId.trim()
+            require(cleanMatchId.isNotEmpty() && cleanPostId.isNotEmpty()) { "Thiếu thông tin cặp gợi ý." }
+            val root = requireConfiguredUrl()
+            val token = tokenProvider()
+            val encodedMatchId = URLEncoder.encode(cleanMatchId, Charsets.UTF_8.name()).replace("+", "%20")
+            val payload = SimpleJson.encodeObject(
+                mapOf(
+                    "postId" to cleanPostId,
+                    "action" to action.trim().uppercase(),
+                )
+            )
+            val request = Request.Builder()
+                .url("$root/api/v1/matches/$encodedMatchId/feedback")
+                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .addHeader("Authorization", "Bearer $token")
+                .build()
+
+            awaitCall(client.newCall(request)).use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw parseApiError(response.code, body, response.header("X-Trace-Id"))
+                }
+                val json = SimpleJson.parseObject(body)
+                val emailRaw = SimpleJson.stringValue(json, "contactEmail").trim()
+                MatchFeedbackResult(
+                    matchId = SimpleJson.stringValue(json, "matchId", cleanMatchId),
+                    postId = SimpleJson.stringValue(json, "postId", cleanPostId),
+                    status = SimpleJson.stringValue(json, "status", "PENDING"),
+                    myResponse = SimpleJson.stringValue(json, "myResponse"),
+                    contactEmail = emailRaw.takeIf { it.isNotEmpty() },
+                    allowContact = json["allowContact"] as? Boolean ?: false,
+                )
+            }
+        }
+    }
     internal fun parseApiError(statusCode: Int, responseBody: String, headerTraceId: String?): BackendApiException {
         val json = SimpleJson.parseObjectOrNull(responseBody)
         val rawDetail = SimpleJson.stringValue(json, "detail").trim()
