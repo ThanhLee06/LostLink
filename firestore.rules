@@ -667,6 +667,15 @@ service cloud.firestore {
         && request.auth.uid == userId;
     }
 
+    // ─── match_suggestions (ST44: owner-only read, server-managed writes) ─────
+
+    match /match_suggestions/{pairId} {
+      allow read: if isVerifiedStudent()
+        && resource != null
+        && (request.auth.uid == resource.data.lostAuthorId || request.auth.uid == resource.data.foundAuthorId);
+      allow create, update, delete: if false;
+    }
+
     // ─── Catch-all deny ───────────────────────────────────────────────────────
 
     match /{document=**} {
