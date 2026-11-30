@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+import logging
 from typing import Any, Dict, Optional, Tuple
 from google.cloud import firestore as _fs
 from google.cloud.firestore import Client as FirestoreClient
@@ -10,8 +11,11 @@ from google.cloud.firestore import Client as FirestoreClient
 from app.core.auth import AccountStateStatus, parse_account_state_snapshot
 from app.core.config import Settings, get_settings
 from app.services.embedding_service import embed_post
+from app.services.matching_service import sync_matches_for_post
 from app.services.vector_index_service import build_embedding_doc, is_post_indexable
 from app.worker.claim import assert_lease_valid, complete_job
+
+logger = logging.getLogger(__name__)
 
 
 def _mark_job_updates(status: str) -> Dict[str, Any]:
@@ -137,6 +141,22 @@ def _commit_upsert_and_complete_sync(
     return _txn(db.transaction())
 
 
+async def _sync_matches_safe(
+    db: FirestoreClient,
+    *,
+    post_id: str,
+    post_data: Optional[Dict[str, Any]],
+    vector: Optional[list[float]],
+    settings: Settings,
+) -> None:
+    try:
+        await asyncio.to_thread(
+            sync_matches_for_post, db, post_id=post_id, post_data=post_data, vector=vector, settings=settings,
+        )
+    except Exception as exc:
+        logger.warning("Đồng bộ gợi ý ghép cặp lỗi cho post=%s: %s", post_id, exc)
+
+
 async def handle_search_job(
     db: FirestoreClient,
     event_id: str,
@@ -151,29 +171,25 @@ async def handle_search_job(
         await asyncio.to_thread(complete_job, db, event_id, "searchJob", claim_token, "SKIPPED")
         return "SKIPPED"
     post_data, has_tombstone, author_active, emb_data = await asyncio.to_thread(_load_post_state_sync, db, post_id)
+    settings = get_settings()
     if change_type == "DELETE" or has_tombstone or post_data is None:
-        return await asyncio.to_thread(
-            _commit_delete_and_complete_sync,
-            db,
-            event_id=event_id,
-            post_id=post_id,
-            claim_token=claim_token,
-            event_version=event_version,
+        outcome = await asyncio.to_thread(
+            _commit_delete_and_complete_sync, db, event_id=event_id, post_id=post_id, claim_token=claim_token, event_version=event_version,
         )
+        if outcome == "DONE":
+            await _sync_matches_safe(db, post_id=post_id, post_data=None, vector=None, settings=settings)
+        return outcome
     current_version = int(post_data.get("version") or 1)
     if event_version < current_version:
         await asyncio.to_thread(complete_job, db, event_id, "searchJob", claim_token, "SKIPPED")
         return "SKIPPED"
     if not is_post_indexable(post_data, author_active=author_active, has_tombstone=False):
-        return await asyncio.to_thread(
-            _commit_delete_and_complete_sync,
-            db,
-            event_id=event_id,
-            post_id=post_id,
-            claim_token=claim_token,
-            event_version=current_version,
+        outcome = await asyncio.to_thread(
+            _commit_delete_and_complete_sync, db, event_id=event_id, post_id=post_id, claim_token=claim_token, event_version=current_version,
         )
-    settings = get_settings()
+        if outcome == "DONE":
+            await _sync_matches_safe(db, post_id=post_id, post_data=post_data, vector=None, settings=settings)
+        return outcome
     if (
         change_type == "BACKFILL"
         and isinstance(emb_data, dict)
@@ -185,13 +201,9 @@ async def handle_search_job(
         await asyncio.to_thread(complete_job, db, event_id, "searchJob", claim_token, "SKIPPED")
         return "SKIPPED"
     vector = await embed_post(post_data, settings=settings)
-    return await asyncio.to_thread(
-        _commit_upsert_and_complete_sync,
-        db,
-        event_id=event_id,
-        post_id=post_id,
-        claim_token=claim_token,
-        target_version=current_version,
-        vector=vector,
-        settings=settings,
+    outcome = await asyncio.to_thread(
+        _commit_upsert_and_complete_sync, db, event_id=event_id, post_id=post_id, claim_token=claim_token, target_version=current_version, vector=vector, settings=settings,
     )
+    if outcome == "DONE":
+        await _sync_matches_safe(db, post_id=post_id, post_data=post_data, vector=vector, settings=settings)
+    return outcome
