@@ -7,7 +7,15 @@ import android.content.Context
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
+import com.example.lostlink.data.MyPostsDataSource
+import com.example.lostlink.data.MyPostsRepository
 import com.example.lostlink.data.PostRepository
 import androidx.lifecycle.ViewModel
 import com.example.lostlink.data.FirebaseAccountRepository
@@ -15,52 +23,139 @@ import com.example.lostlink.ui.home.HomePost
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.UserProfileChangeRequest
-import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.SetOptions
-import com.google.firebase.firestore.Source
 import java.util.Date
 
-class ProfileViewModel(private val mutations: PostRepository? = null) : ViewModel() {
+class ProfileViewModel(
+    private val mutations: PostRepository? = null,
+    private val myPostsDataSource: MyPostsDataSource? = null,
+    private val autoInitAuth: Boolean = true,
+) : ViewModel() {
     private var actionLoading = false
-    private val auth = FirebaseAuth.getInstance()
-    private val firestore = FirebaseFirestore.getInstance()
-    private val accounts = FirebaseAccountRepository()
+    private val auth by lazy { FirebaseAuth.getInstance() }
+    private val firestore by lazy { FirebaseFirestore.getInstance() }
+    private val accounts by lazy { FirebaseAccountRepository() }
     private var identity: String? = null
     private var session = 0L
     private var profileRequest = 0L
     private var closed = false
 
+    private var observedUid: String? = null
+    private var postsObserveJob: Job? = null
+    private var postsListenerRegistration: ListenerRegistration? = null
+    private var profileListenerRegistration: ListenerRegistration? = null
+    private var profileErrorText: String? = null
+
+    private val _stateFlow = MutableStateFlow(ProfileState())
+    val stateFlow: StateFlow<ProfileState> = _stateFlow.asStateFlow()
+
     var state by mutableStateOf(ProfileState())
         private set
 
+    private fun updateState(transform: (ProfileState) -> ProfileState) {
+        val next = transform(state)
+        state = next
+        _stateFlow.value = next
+    }
+
+    private fun setStateValue(next: ProfileState) {
+        state = next
+        _stateFlow.value = next
+    }
+
     private val authListener = FirebaseAuth.AuthStateListener {
         val next = accounts.currentUserId.takeIf { accounts.isUserLoggedInAndVerified }
-        if (!closed) {
+        if (!closed && next != identity) {
             identity = next
             actionLoading = false
             session++
             profileRequest++
-            state = ProfileState(loading = false)
-            if (next != null) loadProfileAndPosts()
+            stopRealtimeObservers()
+            setStateValue(ProfileState(loading = next != null))
+            if (next != null) loadProfileAndPosts(force = true)
         }
     }
 
     init {
-        auth.addAuthStateListener(authListener)
+        if (autoInitAuth) {
+            auth.addAuthStateListener(authListener)
+        }
     }
 
-    fun loadProfileAndPosts() {
+    private fun stopPostsObserver() {
+        postsObserveJob?.cancel()
+        postsObserveJob = null
+        postsListenerRegistration?.remove()
+        postsListenerRegistration = null
+    }
+
+    private fun stopProfileObserver() {
+        profileListenerRegistration?.remove()
+        profileListenerRegistration = null
+    }
+
+    private fun stopRealtimeObservers() {
+        observedUid = null
+        profileErrorText = null
+        stopPostsObserver()
+        stopProfileObserver()
+    }
+
+    internal fun bindUserPostsFlowForTesting(uid: String, postsFlow: Flow<List<HomePost>>) {
+        identity = uid
+        observedUid = uid
+        val accountSession = ++session
+        val request = ++profileRequest
+        stopPostsObserver()
+        updateState { it.copy(loading = true, error = null, profile = it.profile.copy(userId = uid)) }
+        postsObserveJob = viewModelScope.launch {
+            postsFlow
+                .catch { err ->
+                    if (closed || session != accountSession || request != profileRequest) return@catch
+                    updateState {
+                        it.copy(
+                            loading = false,
+                            error = profileErrorText ?: err.localizedMessage
+                                ?: "Chưa thể tải bài đăng của bạn. Vui lòng kiểm tra kết nối mạng và thử lại."
+                        )
+                    }
+                }
+                .collect { posts ->
+                    if (closed || session != accountSession || request != profileRequest) return@collect
+                    updateState {
+                        it.copy(
+                            loading = false,
+                            error = profileErrorText,
+                            userPosts = posts,
+                        )
+                    }
+                }
+        }
+    }
+
+    fun loadProfileAndPosts(force: Boolean = false) {
         if (closed || state.isSavingName || state.isSavingEmailContact) return
         val currentUser = auth.currentUser
         if (currentUser == null || !accounts.isUserLoggedInAndVerified) {
             profileRequest++
-            state = ProfileState(loading = false, error = "Bạn chưa đăng nhập.")
+            stopRealtimeObservers()
+            setStateValue(ProfileState(loading = false, error = "Bạn chưa đăng nhập."))
             return
         }
 
         val uid = currentUser.uid
         if (uid != identity) return
+
+        val hasActivePostsObserver = (postsObserveJob?.isActive == true) || (postsListenerRegistration != null)
+        val hasActiveProfileObserver = profileListenerRegistration != null
+        if (!force && observedUid == uid && hasActivePostsObserver && hasActiveProfileObserver && state.error == null) {
+            return
+        }
+
+        stopRealtimeObservers()
+        observedUid = uid
         val accountSession = session
         val request = ++profileRequest
         val authEmail = currentUser.email.orEmpty()
@@ -69,11 +164,77 @@ class ProfileViewModel(private val mutations: PostRepository? = null) : ViewMode
         val authCreationTime = currentUser.metadata?.creationTimestamp ?: System.currentTimeMillis()
         val isVerified = currentUser.isEmailVerified
 
-        state = state.copy(loading = true, error = null)
+        val initialFallbackProfile = state.profile.takeIf { it.userId == uid } ?: UserProfile(
+            userId = uid,
+            displayName = authDisplayName.ifBlank { authEmail.substringBefore('@') },
+            email = authEmail,
+            mssv = authMssv,
+            joinTimestamp = authCreationTime,
+            isEmailVerified = isVerified,
+            allowEmailContact = true,
+        )
 
-        firestore.collection("users").document(uid).get(Source.SERVER)
-            .addOnSuccessListener { doc ->
-                if (!isCurrentSession(uid, accountSession) || request != profileRequest) return@addOnSuccessListener
+        updateState {
+            it.copy(
+                loading = it.userPosts.isEmpty(),
+                error = null,
+                profile = initialFallbackProfile,
+            )
+        }
+
+        startProfileDocumentObserver(
+            uid = uid,
+            authEmail = authEmail,
+            authDisplayName = authDisplayName,
+            authMssv = authMssv,
+            authCreationTime = authCreationTime,
+            isVerified = isVerified,
+            accountSession = accountSession,
+            request = request,
+        )
+        startUserPostsObserver(
+            uid = uid,
+            accountSession = accountSession,
+            request = request,
+        )
+    }
+
+    private fun startProfileDocumentObserver(
+        uid: String,
+        authEmail: String,
+        authDisplayName: String,
+        authMssv: String,
+        authCreationTime: Long,
+        isVerified: Boolean,
+        accountSession: Long,
+        request: Long,
+    ) {
+        stopProfileObserver()
+        profileListenerRegistration = firestore.collection("users").document(uid)
+            .addSnapshotListener { doc, error ->
+                if (!isCurrentSession(uid, accountSession) || request != profileRequest) return@addSnapshotListener
+                if (error != null) {
+                    val fallbackProfile = state.profile.takeIf { it.userId == uid } ?: UserProfile(
+                        userId = uid,
+                        displayName = authDisplayName.ifBlank { authEmail.substringBefore('@') },
+                        email = authEmail,
+                        mssv = authMssv,
+                        joinTimestamp = authCreationTime,
+                        isEmailVerified = isVerified,
+                        allowEmailContact = false,
+                    )
+                    profileErrorText = "Chưa tải được thông tin hồ sơ và cài đặt liên hệ. Vui lòng thử lại."
+                    updateState {
+                        it.copy(
+                            profile = fallbackProfile,
+                            error = profileErrorText,
+                        )
+                    }
+                    return@addSnapshotListener
+                }
+
+                if (doc == null) return@addSnapshotListener
+
                 val nameFromDoc = doc.getString("displayName")?.trim()
                 val mssvFromDoc = doc.getString("mssv")?.trim()
                 val createdAtTimestamp = doc.getTimestamp("createdAt")?.toDate()?.time
@@ -91,9 +252,16 @@ class ProfileViewModel(private val mutations: PostRepository? = null) : ViewMode
                     mssv = finalMssv,
                     joinTimestamp = finalJoinTime,
                     isEmailVerified = isVerified,
-                    allowEmailContact = allowEmailContactFromDoc
+                    allowEmailContact = allowEmailContactFromDoc,
                 )
-                state = state.copy(profile = profile, emailContactLoaded = true)
+                profileErrorText = null
+                updateState {
+                    it.copy(
+                        profile = profile,
+                        emailContactLoaded = true,
+                        error = if (it.error == "Chưa tải được thông tin hồ sơ và cài đặt liên hệ. Vui lòng thử lại.") null else it.error,
+                    )
+                }
 
                 if (!doc.exists()) {
                     val userDoc = mapOf(
@@ -102,71 +270,93 @@ class ProfileViewModel(private val mutations: PostRepository? = null) : ViewMode
                         "mssv" to finalMssv,
                         "createdAt" to Timestamp(Date(finalJoinTime)),
                         "isEmailVerified" to isVerified,
-                        "allowEmailContact" to true
+                        "allowEmailContact" to true,
                     )
                     firestore.collection("users").document(uid).set(userDoc, SetOptions.merge())
                 }
-
-                loadUserPosts(uid, profile, accountSession, request)
-            }
-            .addOnFailureListener {
-                if (!isCurrentSession(uid, accountSession) || request != profileRequest) return@addOnFailureListener
-                val fallbackProfile = state.profile.takeIf { it.userId == uid } ?: UserProfile(
-                    userId = uid,
-                    displayName = authDisplayName.ifBlank { authEmail.substringBefore('@') },
-                    email = authEmail,
-                    mssv = authMssv,
-                    joinTimestamp = authCreationTime,
-                    isEmailVerified = isVerified,
-                    allowEmailContact = false
-                )
-                loadUserPosts(uid, fallbackProfile, accountSession, request,
-                    "Chưa tải được thông tin hồ sơ và cài đặt liên hệ. Vui lòng thử lại.")
             }
     }
 
-    private fun loadUserPosts(uid: String, profile: UserProfile, accountSession: Long, request: Long, profileError: String? = null) {
-        firestore.collection("posts")
-            .whereEqualTo("authorId", uid)
-            .get(Source.SERVER)
-            .addOnSuccessListener { querySnapshot ->
-                if (!isCurrentSession(uid, accountSession) || request != profileRequest) return@addOnSuccessListener
-                val posts = querySnapshot.documents.mapNotNull { doc ->
-                    runCatching { HomePost.fromDocument(doc.id, doc.data.orEmpty()) }.getOrNull()
-                }.sortedByDescending { it.createdAt }
+    private fun startUserPostsObserver(
+        uid: String,
+        accountSession: Long,
+        request: Long,
+    ) {
+        stopPostsObserver()
+        val dataSource = myPostsDataSource
+        if (dataSource != null) {
+            postsObserveJob = viewModelScope.launch {
+                dataSource.observeMyPosts(uid)
+                    .catch {
+                        if (!isCurrentSession(uid, accountSession) || request != profileRequest) return@catch
+                        updateState {
+                            it.copy(
+                                loading = false,
+                                error = profileErrorText ?: "Chưa thể tải bài đăng của bạn. Vui lòng kiểm tra kết nối mạng và thử lại.",
+                            )
+                        }
+                    }
+                    .collect { posts ->
+                        if (!isCurrentSession(uid, accountSession) || request != profileRequest) return@collect
+                        updateState {
+                            it.copy(
+                                loading = false,
+                                error = profileErrorText,
+                                userPosts = posts,
+                            )
+                        }
+                    }
+            }
+        } else {
+            postsListenerRegistration = firestore.collection("posts")
+                .whereEqualTo("authorId", uid)
+                .addSnapshotListener { querySnapshot, error ->
+                    if (!isCurrentSession(uid, accountSession) || request != profileRequest) return@addSnapshotListener
+                    if (error != null) {
+                        updateState {
+                            it.copy(
+                                loading = false,
+                                error = profileErrorText ?: "Chưa thể tải bài đăng của bạn. Vui lòng kiểm tra kết nối mạng và thử lại.",
+                            )
+                        }
+                        return@addSnapshotListener
+                    }
+                    if (querySnapshot != null) {
+                        val posts = querySnapshot.documents.mapNotNull { doc ->
+                            runCatching { HomePost.fromDocument(doc.id, doc.data.orEmpty()) }.getOrNull()
+                        }.sortedByDescending { it.createdAt }
 
-                state = state.copy(
-                    loading = false,
-                    error = profileError,
-                    profile = profile,
-                    userPosts = posts
-                )
-            }
-            .addOnFailureListener {
-                if (!isCurrentSession(uid, accountSession) || request != profileRequest) return@addOnFailureListener
-                state = state.copy(
-                    loading = false,
-                    error = profileError ?: "Chưa thể tải bài đăng của bạn. Vui lòng kiểm tra kết nối mạng và thử lại.",
-                    profile = profile
-                )
-            }
+                        updateState {
+                            it.copy(
+                                loading = false,
+                                error = profileErrorText,
+                                userPosts = posts,
+                            )
+                        }
+                    }
+                }
+        }
     }
 
     fun selectTab(tab: ProfilePostTab) {
-        state = state.copy(selectedTab = tab)
+        updateState { it.copy(selectedTab = tab) }
     }
 
     fun markStatus(post: HomePost, newStatus: String, onDone: ((Result<Unit>) -> Unit)? = null) {
         mutate({ repo, uid -> repo.updatePostStatus(uid, post.id, newStatus) }, {
-            state = state.copy(userPosts = state.userPosts.map {
-                if (it.id == post.id) it.copy(status = newStatus) else it
-            })
+            updateState { current ->
+                current.copy(userPosts = current.userPosts.map {
+                    if (it.id == post.id) it.copy(status = newStatus) else it
+                })
+            }
         }, onDone)
     }
 
     fun deletePost(postId: String, onDone: ((Result<Unit>) -> Unit)? = null) {
         mutate({ repo, uid -> repo.deletePost(uid, postId) }, {
-            state = state.copy(userPosts = state.userPosts.filterNot { it.id == postId })
+            updateState { current ->
+                current.copy(userPosts = current.userPosts.filterNot { it.id == postId })
+            }
         }, onDone)
     }
 
@@ -185,19 +375,25 @@ class ProfileViewModel(private val mutations: PostRepository? = null) : ViewMode
             if (!isCurrentSession(uid, version)) return@launch
             actionLoading = false
             if (result.isSuccess) onSuccess()
-            else state = state.copy(error = result.exceptionOrNull()?.localizedMessage ?: "Thao tác thất bại.")
+            else updateState { it.copy(error = result.exceptionOrNull()?.localizedMessage ?: "Thao tác thất bại.") }
             onDone?.invoke(result)
         }
     }
 
     companion object {
         fun factory(context: Context) = viewModelFactory {
-            initializer { ProfileViewModel(PostRepository(context.applicationContext)) }
+            initializer {
+                val appContext = context.applicationContext
+                ProfileViewModel(
+                    mutations = PostRepository(appContext),
+                    myPostsDataSource = MyPostsRepository(appContext),
+                )
+            }
         }
     }
 
     fun toggleNotifications() {
-        state = state.copy(notificationsEnabled = !state.notificationsEnabled)
+        updateState { it.copy(notificationsEnabled = !it.notificationsEnabled) }
     }
 
     fun toggleAllowEmailContact(onResult: ((Result<Boolean>) -> Unit)? = null) {
@@ -207,18 +403,28 @@ class ProfileViewModel(private val mutations: PostRepository? = null) : ViewMode
         if (!isCurrentSession(currentUser.uid, accountSession) || state.profile.userId != currentUser.uid) return
         val previousValue = state.profile.allowEmailContact
         val newValue = !previousValue
-        state = state.copy(profile = state.profile.copy(allowEmailContact = newValue), isSavingEmailContact = true)
+        updateState {
+            it.copy(
+                profile = it.profile.copy(allowEmailContact = newValue),
+                isSavingEmailContact = true,
+            )
+        }
 
         firestore.collection("users").document(currentUser.uid)
             .set(mapOf("allowEmailContact" to newValue), SetOptions.merge())
             .addOnSuccessListener {
                 if (!isCurrentSession(currentUser.uid, accountSession)) return@addOnSuccessListener
-                state = state.copy(isSavingEmailContact = false)
+                updateState { it.copy(isSavingEmailContact = false) }
                 onResult?.invoke(Result.success(newValue))
             }
             .addOnFailureListener { error ->
                 if (!isCurrentSession(currentUser.uid, accountSession)) return@addOnFailureListener
-                state = state.copy(profile = state.profile.copy(allowEmailContact = previousValue), isSavingEmailContact = false)
+                updateState {
+                    it.copy(
+                        profile = it.profile.copy(allowEmailContact = previousValue),
+                        isSavingEmailContact = false,
+                    )
+                }
                 onResult?.invoke(Result.failure(error))
             }
     }
@@ -245,7 +451,7 @@ class ProfileViewModel(private val mutations: PostRepository? = null) : ViewMode
             return
         }
 
-        state = state.copy(isSavingName = true)
+        updateState { it.copy(isSavingName = true) }
         val profileUpdates = UserProfileChangeRequest.Builder().setDisplayName(cleanName).build()
 
         user.updateProfile(profileUpdates)
@@ -256,21 +462,23 @@ class ProfileViewModel(private val mutations: PostRepository? = null) : ViewMode
                     .set(mapOf("displayName" to cleanName), SetOptions.merge())
                     .addOnSuccessListener {
                         if (!isCurrentSession(uid, accountSession)) return@addOnSuccessListener
-                        state = state.copy(
-                            profile = state.profile.copy(displayName = cleanName),
-                            isSavingName = false
-                        )
+                        updateState {
+                            it.copy(
+                                profile = it.profile.copy(displayName = cleanName),
+                                isSavingName = false,
+                            )
+                        }
                         onResult(Result.success(Unit))
                     }
                     .addOnFailureListener { error ->
                         if (!isCurrentSession(uid, accountSession)) return@addOnFailureListener
-                        state = state.copy(isSavingName = false)
+                        updateState { it.copy(isSavingName = false) }
                         onResult(Result.failure(IllegalStateException("Chưa đồng bộ được tên vào hồ sơ. Vui lòng thử lại.", error)))
                     }
             }
             .addOnFailureListener { err ->
                 if (!isCurrentSession(user.uid, accountSession)) return@addOnFailureListener
-                state = state.copy(isSavingName = false)
+                updateState { it.copy(isSavingName = false) }
                 onResult(Result.failure(err))
             }
     }
@@ -283,6 +491,9 @@ class ProfileViewModel(private val mutations: PostRepository? = null) : ViewMode
         closed = true
         session++
         profileRequest++
-        auth.removeAuthStateListener(authListener)
+        stopRealtimeObservers()
+        if (autoInitAuth) {
+            auth.removeAuthStateListener(authListener)
+        }
     }
 }

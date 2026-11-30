@@ -31,6 +31,7 @@ from app.worker.handlers.media_cleanup_handler import (
     _query_abandoned_or_pending_media_ids,
     handle_media_cleanup_job,
 )
+from app.worker.handlers.notify_handler import handle_notify_job
 
 logger = logging.getLogger(__name__)
 
@@ -47,10 +48,10 @@ def reset_worker_scheduler_for_tests() -> None:
 
 JobHandler = Callable[[FirestoreClient, str, Dict[str, Any], str], Awaitable[str]]
 
-# searchJob is deferred to ST32; notifyJob is intentionally disabled (None) until Task 12.
+# searchJob is deferred to ST32; notifyJob and mediaCleanupJob are active.
 DEFAULT_HANDLERS: Dict[str, Optional[JobHandler]] = {
     "searchJob": None,
-    "notifyJob": None,
+    "notifyJob": handle_notify_job,
     "mediaCleanupJob": handle_media_cleanup_job,
 }
 
@@ -109,6 +110,28 @@ def _query_candidates_for_job(
             next_retry_at = _to_utc(job_data.get("nextRetryAt"))
             if next_retry_at is not None and next_retry_at > now:
                 continue
+            if job_name == "notifyJob":
+                change_type = str(data.get("changeType") or "").strip().upper()
+                if change_type in ("CREATE", "UPDATE"):
+                    search_data = data.get("searchJob")
+                    search_status = (
+                        str(search_data.get("status") or "").strip().upper()
+                        if isinstance(search_data, dict)
+                        else ""
+                    )
+                    if search_status in ("PENDING", "PROCESSING"):
+                        post_id = str(data.get("postId") or "").strip()
+                        event_ver = data.get("postVersion")
+                        match_ready = False
+                        if post_id and isinstance(event_ver, int) and not isinstance(event_ver, bool):
+                            match_snap = db.collection("post_matches").document(post_id).get()
+                            if (
+                                getattr(match_snap, "exists", False)
+                                and (match_snap.to_dict() or {}).get("postVersion") == event_ver
+                            ):
+                                match_ready = True
+                        if not match_ready:
+                            continue
             seen_ids.add(snap.id)
             results.append((snap.id, data))
             if len(results) >= limit:

@@ -236,7 +236,12 @@ fun ProfileScreen(
                                     post.status.equals("CLOSED", ignoreCase = true)
                             if (isResolved) {
                                 viewModel.markStatus(post, "OPEN") { result ->
-                                    if (result.isSuccess) onPostChanged?.invoke(post.id, "OPEN")
+                                    result.onSuccess {
+                                        onPostChanged?.invoke(post.id, "OPEN")
+                                        Toast.makeText(context, "Đã mở lại bài đăng", Toast.LENGTH_SHORT).show()
+                                    }.onFailure { err ->
+                                        Toast.makeText(context, err.localizedMessage ?: "Không thể cập nhật trạng thái.", Toast.LENGTH_LONG).show()
+                                    }
                                 }
                             } else {
                                 postToResolve = post
@@ -429,7 +434,12 @@ fun ProfileScreen(
                 TextButton(
                     onClick = {
                         viewModel.markStatus(post, "CLOSED") { result ->
-                            if (result.isSuccess) onPostChanged?.invoke(post.id, "CLOSED")
+                            result.onSuccess {
+                                onPostChanged?.invoke(post.id, "CLOSED")
+                                Toast.makeText(context, "Đã tạm đóng bài đăng", Toast.LENGTH_SHORT).show()
+                            }.onFailure { err ->
+                                Toast.makeText(context, err.localizedMessage ?: "Không thể cập nhật trạng thái.", Toast.LENGTH_LONG).show()
+                            }
                         }
                         postToClose = null
                     }
@@ -467,7 +477,12 @@ fun ProfileScreen(
                 TextButton(
                     onClick = {
                         viewModel.markStatus(post, "RESOLVED") { result ->
-                            if (result.isSuccess) onPostChanged?.invoke(post.id, "RESOLVED")
+                            result.onSuccess {
+                                onPostChanged?.invoke(post.id, "RESOLVED")
+                                Toast.makeText(context, "Đã cập nhật trạng thái hoàn tất", Toast.LENGTH_SHORT).show()
+                            }.onFailure { err ->
+                                Toast.makeText(context, err.localizedMessage ?: "Không thể cập nhật trạng thái.", Toast.LENGTH_LONG).show()
+                            }
                         }
                         postToResolve = null
                     }
@@ -496,7 +511,12 @@ fun ProfileScreen(
                 TextButton(
                     onClick = {
                         viewModel.deletePost(post.id) { result ->
-                            if (result.isSuccess) onPostChanged?.invoke(post.id, "DELETED")
+                            result.onSuccess {
+                                onPostChanged?.invoke(post.id, "DELETED")
+                                Toast.makeText(context, "Đã xoá bài đăng", Toast.LENGTH_SHORT).show()
+                            }.onFailure { err ->
+                                Toast.makeText(context, err.localizedMessage ?: "Không thể xoá bài đăng.", Toast.LENGTH_LONG).show()
+                            }
                         }
                         postToDelete = null
                     }
