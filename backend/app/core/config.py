@@ -54,7 +54,7 @@ class Settings(BaseSettings):
     backend_api_key: str = "change_me_random_string"
 
     # CORS — comma-separated list of allowed origins
-    cors_origins: str = "http://localhost:3000"
+    cors_origins: str = "http://localhost:8000,http://127.0.0.1:8000,http://localhost:3000"
 
     # Rate limit, media TTL & worker tuning
     wake_rate_limit_max: int = Field(default=10, ge=1)

@@ -5,10 +5,12 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 import logging
+from pathlib import Path
 from typing import Any, AsyncIterator, Dict
 
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from app.core.auth import require_active_student
 from app.core.config import get_settings
@@ -79,6 +81,10 @@ def create_app() -> FastAPI:
     @application.get("/api/v1/session")
     async def session(decoded: Dict[str, Any] = Depends(require_active_student)) -> Dict[str, str]:
         return {"uid": decoded["uid"]}
+
+    web_admin_dir = Path(__file__).resolve().parents[2] / "web-admin"
+    if web_admin_dir.is_dir():
+        application.mount("/admin", StaticFiles(directory=str(web_admin_dir), html=True), name="web-admin")
 
     return application
 
