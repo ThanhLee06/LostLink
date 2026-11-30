@@ -1,9 +1,11 @@
 package com.example.lostlink.ui.home
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectableGroup
@@ -20,6 +22,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
@@ -41,6 +44,9 @@ fun HomeScreen(
     resetSearchRequest: Int = 0,
     onSearchActive: (Boolean) -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
+    onSearchCriteriaChanged: ((String, HomePostFilter, List<String>, List<String>, HomeTimeFilter, Boolean) -> Unit)? = null,
+    onSearchRetry: (() -> Unit)? = null,
+    onSearchMore: (() -> Unit)? = null,
     onToggleSave: ((HomePost) -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -49,6 +55,7 @@ fun HomeScreen(
     var timeFilter by rememberSaveable { mutableStateOf(HomeTimeFilter.ALL) }
     var categories by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var areas by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    var filtersExpanded by rememberSaveable { mutableStateOf(false) }
     var searchFocused by remember { mutableStateOf(false) }
     var lastLoadWasMore by rememberSaveable { mutableStateOf(false) }
     var consumedSearchRequest by rememberSaveable { mutableIntStateOf(0) }
@@ -73,10 +80,17 @@ fun HomeScreen(
     }
 
     // 2. Tính toán số lượng bộ lọc đang kích hoạt & trạng thái tìm kiếm/lọc
-    val activeFilterCount = (if (filter != HomePostFilter.ALL) 1 else 0) +
-        (if (timeFilter != HomeTimeFilter.ALL) 1 else 0) +
-        categories.size + areas.size
+    val advancedFilterCount = categories.size + areas.size + (if (timeFilter != HomeTimeFilter.ALL) 1 else 0)
+    val activeFilterCount = (if (filter != HomePostFilter.ALL) 1 else 0) + advancedFilterCount
     val searching = search.text.isNotBlank() || activeFilterCount > 0
+    val remoteSearch = onSearchCriteriaChanged != null && state.search.active
+    val displayPosts = if (remoteSearch) state.search.posts else visible
+
+    LaunchedEffect(state.allowed, search.text, filter, categories, areas, timeFilter) {
+        if (state.allowed) {
+            onSearchCriteriaChanged?.invoke(search.text, filter, categories, areas, timeFilter, false)
+        }
+    }
 
     // 3. Đặt lại toàn bộ 5 tiêu chí lọc và từ khóa về mặc định chỉ với 1 chạm
     fun resetFilters() {
@@ -85,6 +99,7 @@ fun HomeScreen(
         timeFilter = HomeTimeFilter.ALL
         categories = emptyList()
         areas = emptyList()
+        filtersExpanded = false
         lastLoadWasMore = false
         focusManager.clearFocus()
         keyboard?.hide()
@@ -216,6 +231,9 @@ fun HomeScreen(
                         keyboardActions = KeyboardActions(onSearch = {
                             keyboard?.hide()
                             focusManager.clearFocus()
+                            if (state.allowed) {
+                                onSearchCriteriaChanged?.invoke(search.text, filter, categories, areas, timeFilter, true)
+                            }
                         }),
                         textStyle = MaterialTheme.typography.bodyLarge,
                         shape = HomeTokens.CardShape,
@@ -230,44 +248,75 @@ fun HomeScreen(
                             focusedPlaceholderColor = colors.onSurfaceVariant
                         ),
                     )
-                    Text(
-                        text = if (state.allowed) {
-                            "Phạm vi: ${state.posts.size} tin đã tải${if (state.hasMore) " · Có thể tải thêm" else ""}"
-                        } else {
-                            "Đăng nhập để tìm và xem tin"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                        modifier = Modifier.testTag("search-scope")
-                    )
+                    val suggestions = remember(search.text, state.posts, state.search.posts) {
+                        suggestHomeSearchChips(search.text, state.search.posts.ifEmpty { state.posts })
+                    }
+                    if (state.allowed && suggestions.isNotEmpty()) {
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth().testTag("search-suggestions"),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(suggestions, key = { it }) { item ->
+                                SuggestionChip(
+                                    onClick = {
+                                        search = TextFieldValue(item, TextRange(item.length))
+                                        onSearchCriteriaChanged?.invoke(item, filter, categories, areas, timeFilter, true)
+                                    },
+                                    label = { Text(item, style = MaterialTheme.typography.labelMedium) }
+                                )
+                            }
+                        }
+                    }
+                    val modeLabel = if (state.search.searchMode == "HYBRID") "Ngữ nghĩa" else "Từ khóa"
+                    val searchBusy = state.search.loading || state.search.loadingMore
+                    if (!searchBusy) {
+                        Text(
+                            text = when {
+                                !state.allowed -> "Đăng nhập để tìm và xem tin"
+                                remoteSearch -> "Tìm kiếm thông minh ($modeLabel) · ${state.search.posts.size} kết quả"
+                                else -> "Phạm vi: ${state.posts.size} tin đã tải${if (state.hasMore) " · Có thể tải thêm" else ""}"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            modifier = Modifier.testTag("search-scope")
+                        )
+                    }
                 }
             }
-            if (!deferUnavailableActions) item(key = "report") { reportContent() }
+            if (!deferUnavailableActions && !searching) item(key = "report") { reportContent() }
             item(key = "heading") {
                 val canResetAll = searching
+                val headingLoading = if (remoteSearch) (state.search.loading || state.search.loadingMore) else state.loading
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     FeedHeading(
                         searching = searching,
-                        count = visible.size,
+                        count = displayPosts.size,
                         allowed = state.allowed,
-                        loading = state.loading,
+                        loading = headingLoading,
                         filter = filter,
                         compact = shortWindow,
                         activeFilterCount = activeFilterCount,
-                        onRefresh = ::refresh,
+                        advancedFilterCount = advancedFilterCount,
+                        filtersExpanded = filtersExpanded,
+                        onToggleAdvancedFilters = { filtersExpanded = !filtersExpanded },
+                        onRefresh = { if (remoteSearch) onSearchRetry?.invoke() else refresh() },
                         onFilter = { filter = it },
                         onResetFilters = if (canResetAll) (::resetFilters) else null
                     )
-                    HomeAdvancedFilters(
-                        categories = categories,
-                        areas = areas,
-                        enabled = state.allowed,
-                        resultCount = visible.size,
-                        onCategories = { categories = it },
-                        onAreas = { areas = it },
-                        onResetAll = if (canResetAll) (::resetFilters) else null
-                    )
-                    HomeTimeFilters(timeFilter, state.allowed) { timeFilter = it }
+                    AnimatedVisibility(visible = !searching || filtersExpanded) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            HomeAdvancedFilters(
+                                categories = categories,
+                                areas = areas,
+                                enabled = state.allowed,
+                                resultCount = displayPosts.size,
+                                onCategories = { categories = it },
+                                onAreas = { areas = it },
+                                onResetAll = if (canResetAll) (::resetFilters) else null
+                            )
+                            HomeTimeFilters(timeFilter, state.allowed) { timeFilter = it }
+                        }
+                    }
                 }
             }
             if (!state.allowed) {
@@ -278,6 +327,77 @@ fun HomeScreen(
                         action = "Đăng nhập",
                         onAction = onSignIn
                     )
+                }
+            } else if (remoteSearch) {
+                if (state.search.loading && !state.search.loadingMore) {
+                    item(key = "search-loading") {
+                        LoadingNotice(
+                            if (state.search.slowLoading) "Máy chủ đang khởi động (cold start), vui lòng đợi thêm giây lát…"
+                            else "Đang tìm kiếm…"
+                        )
+                    }
+                }
+                if (state.search.error != null) {
+                    item(key = "search-error") {
+                        FeedNotice(
+                            title = if (state.search.posts.isEmpty()) "Chưa tìm kiếm được" else "Chưa tải thêm được kết quả",
+                            message = state.search.error,
+                            action = "Thử lại",
+                            onAction = { onSearchRetry?.invoke() },
+                            error = true,
+                            enabled = !state.search.loading && !state.search.loadingMore
+                        )
+                    }
+                }
+                if (!state.search.loading && !state.search.loadingMore && state.search.error == null && state.search.posts.isEmpty()) {
+                    item(key = "search-empty") {
+                        FeedNotice(
+                            title = "Không tìm thấy tin nào phù hợp",
+                            message = "Thử thay đổi từ khóa mô tả hoặc xóa bớt tiêu chí lọc.",
+                            action = "Xóa bộ lọc",
+                            onAction = ::resetFilters
+                        )
+                    }
+                }
+                items(state.search.posts, key = { "search:${it.id}" }, contentType = { "post-card" }) { post ->
+                    HomePostCard(
+                        post = post,
+                        onClick = if (canOpenPosts) ({ onPost(post.id) }) else null,
+                        isSaved = post.id in state.savedPostIds,
+                        isSavePending = post.id in state.pendingSavePostIds,
+                        onToggleSave = if (onToggleSave != null && state.allowed) {
+                            { onToggleSave(post) }
+                        } else null,
+                    )
+                }
+                if (state.search.hasMore) {
+                    item(key = "search-more") {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (state.search.loadingMore && state.search.slowLoading) {
+                                Text(
+                                    text = "Máy chủ đang phản hồi chậm, vui lòng đợi thêm giây lát…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { onSearchMore?.invoke() },
+                                enabled = !state.search.loading && !state.search.loadingMore,
+                                shape = HomeTokens.ImageShape,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("load-more-search")
+                            ) {
+                                if (state.search.loadingMore) {
+                                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                }
+                                Text(if (state.search.loadingMore) "Đang tải thêm…" else "Xem thêm kết quả")
+                            }
+                        }
+                    }
                 }
             } else {
                 if (state.loading && state.posts.isEmpty()) {
@@ -460,6 +580,9 @@ private fun FeedHeading(
     filter: HomePostFilter,
     compact: Boolean,
     activeFilterCount: Int = 0,
+    advancedFilterCount: Int = 0,
+    filtersExpanded: Boolean = false,
+    onToggleAdvancedFilters: () -> Unit = {},
     onRefresh: () -> Unit,
     onFilter: (HomePostFilter) -> Unit,
     onResetFilters: (() -> Unit)? = null
@@ -499,10 +622,12 @@ private fun FeedHeading(
                 }
             }
             Text(
-                text = if (compact) {
+                text = if (loading && searching) {
+                    "Đang tìm kiếm…"
+                } else if (compact) {
                     "$count tin"
                 } else if (searching) {
-                    "$count kết quả trong tin đã tải"
+                    "$count kết quả phù hợp"
                 } else {
                     "Sắp xếp theo thời điểm đăng"
                 },
@@ -515,12 +640,12 @@ private fun FeedHeading(
         modifier = Modifier.fillMaxWidth().padding(top = if (compact) 4.dp else 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        copy()
-        FlowRow(
+        Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            Box(Modifier.weight(1f)) { copy() }
             if (onResetFilters != null) {
                 if (compact) {
                     IconButton(
@@ -541,7 +666,7 @@ private fun FeedHeading(
                     ) {
                         LineIcon(HomeIcon.CLOSE, colors.error, Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Xóa bộ lọc", color = colors.error)
+                        Text("Xóa", color = colors.error)
                     }
                 }
             }
@@ -565,25 +690,39 @@ private fun FeedHeading(
                         .testTag("refresh-feed")
                 ) {
                     LineIcon(HomeIcon.REFRESH, if (loading) colors.onSurfaceVariant else colors.primary, Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(4.dp))
                     Text("Làm mới")
                 }
             }
         }
-        HomeFilters(filter, allowed, onFilter)
+        HomeFilters(
+            filter = filter,
+            enabled = allowed,
+            searching = searching,
+            advancedFilterCount = advancedFilterCount,
+            filtersExpanded = filtersExpanded,
+            onToggleAdvancedFilters = onToggleAdvancedFilters,
+            onFilter = onFilter
+        )
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun HomeFilters(filter: HomePostFilter, enabled: Boolean, onFilter: (HomePostFilter) -> Unit) {
+private fun HomeFilters(
+    filter: HomePostFilter,
+    enabled: Boolean,
+    searching: Boolean,
+    advancedFilterCount: Int,
+    filtersExpanded: Boolean,
+    onToggleAdvancedFilters: () -> Unit,
+    onFilter: (HomePostFilter) -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
-    FlowRow(
-        modifier = Modifier.selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+    LazyRow(
+        modifier = Modifier.fillMaxWidth().selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        HomePostFilter.entries.forEach { candidate ->
+        items(HomePostFilter.entries, key = { it.name }) { candidate ->
             FilterChip(
                 selected = filter == candidate,
                 onClick = { onFilter(candidate) },
@@ -602,6 +741,25 @@ private fun HomeFilters(filter: HomePostFilter, enabled: Boolean, onFilter: (Hom
                     labelColor = colors.onSurfaceVariant
                 )
             )
+        }
+        if (searching) {
+            item(key = "toggle-advanced-filters") {
+                val label = if (advancedFilterCount > 0) "Bộ lọc ($advancedFilterCount)" else "Bộ lọc"
+                FilterChip(
+                    selected = filtersExpanded || advancedFilterCount > 0,
+                    onClick = onToggleAdvancedFilters,
+                    enabled = enabled,
+                    modifier = Modifier
+                        .heightIn(min = HomeTokens.Target)
+                        .testTag("toggle-advanced-filters"),
+                    label = { Text(label, style = MaterialTheme.typography.labelLarge) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = colors.primaryContainer,
+                        selectedLabelColor = colors.onPrimaryContainer,
+                        labelColor = colors.onSurfaceVariant
+                    )
+                )
+            }
         }
     }
 }

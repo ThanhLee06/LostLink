@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LostLink Admin — Bảng điều phối &amp; Thống kê</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css?v=4" />
+</head>
+<body>
+  <section id="loginView" class="split-login">
+    <div class="login-brand-pane">
+      <div class="login-brand-top">
+        <span class="brand-mark">UTH</span>
+        <div>
+          <div class="brand-name">LostLink Admin</div>
+          <div class="brand-tag">Hệ thống điều phối &amp; kiểm duyệt</div>
+        </div>
+      </div>
+      <div class="login-brief">
+        <h1>Bảng điều hành kiểm duyệt &amp; thống kê vận hành</h1>
+        <ul class="brief-list">
+          <li>Theo dõi tỷ lệ tìm lại đồ, khu vực rơi đồ nhiều &amp; trạng thái worker AI</li>
+          <li>Xử lý hàng chờ báo cáo, ẩn hoặc khôi phục bài đăng vi phạm</li>
+          <li>Quản lý tài khoản sinh viên (khóa/mở khóa) &amp; đối soát ảnh cũ ST37</li>
+        </ul>
+      </div>
+      <div class="login-foot">Chỉ dành cho tài khoản quản trị viên UTH</div>
+    </div>
+
+    <div class="login-form-pane">
+      <div class="login-form-box">
+        <h2>Đăng nhập quản trị</h2>
+        <p class="muted">Sử dụng tài khoản Firebase đã được cấp quyền <code>admin</code>.</p>
+        <form id="loginForm" class="stack">
+          <label>
+            <span>Email quản trị</span>
+            <input id="emailInput" type="email" autocomplete="email" required placeholder="admin@ut.edu.vn" />
+          </label>
+          <label>
+            <span>Mật khẩu</span>
+            <input id="passwordInput" type="password" autocomplete="current-password" required placeholder="Nhập mật khẩu" />
+          </label>
+          <button class="btn btn-primary btn-lg" type="submit">Đăng nhập quản trị</button>
+        </form>
+        <p id="loginError" class="error-banner hidden" role="alert"></p>
+      </div>
+    </div>
+  </section>
+
+  <div id="dashboardView" class="workspace hidden">
+    <aside class="sidebar">
+      <div class="sidebar-head">
+        <span class="brand-mark">UTH</span>
+        <div>
+          <div class="brand-title">LostLink</div>
+          <div class="brand-sub">Cổng quản trị</div>
+        </div>
+      </div>
+      <nav class="nav-list" role="tablist" aria-label="Khu vực quản trị">
+        <button class="nav-item active" data-tab="overview" type="button">
+          <span>Tổng quan vận hành</span>
+        </button>
+        <button class="nav-item" data-tab="reports" type="button">
+          <span>Hàng chờ báo cáo</span>
+          <span id="countReports" class="nav-count">0</span>
+        </button>
+        <button class="nav-item" data-tab="posts" type="button">
+          <span>Kiểm duyệt bài đăng</span>
+          <span id="countPosts" class="nav-count">0</span>
+        </button>
+        <button class="nav-item" data-tab="users" type="button">
+          <span>Tài khoản sinh viên</span>
+          <span id="countUsers" class="nav-count">0</span>
+        </button>
+        <button class="nav-item" data-tab="legacy" type="button">
+          <span>Đối soát ảnh cũ</span>
+          <span id="countLegacy" class="nav-count">0</span>
+        </button>
+      </nav>
+      <div class="sidebar-foot">
+        <div id="adminEmail" class="admin-email"></div>
+        <button id="logoutBtn" class="btn btn-dark-outline btn-sm" type="button">Đăng xuất</button>
+      </div>
+    </aside>
+
+    <main class="main-pane">
+      <div class="stats-bar">
+        <div class="stat-cell">
+          <span class="stat-label">Báo cáo chờ xử lý</span>
+          <strong id="statPendingReports" class="stat-val mono">0</strong>
+        </div>
+        <div class="stat-cell">
+          <span class="stat-label">Bài đăng đang bị ẩn</span>
+          <strong id="statHiddenPosts" class="stat-val mono">0</strong>
+        </div>
+        <div class="stat-cell">
+          <span class="stat-label">Ảnh cũ chờ đối soát</span>
+          <strong id="statPendingLegacy" class="stat-val mono">0</strong>
+        </div>
+      </div>
+
+      <header class="pane-head">
+        <div>
+          <h1 id="viewTitle">Tổng quan vận hành</h1>
+          <p id="viewDesc" class="muted">Thống kê bài đăng, hiệu quả ghép cặp, tài khoản sinh viên và hàng đợi worker.</p>
+        </div>
+        <div class="toolbar">
+          <input id="searchInput" class="search-input hidden" type="search" placeholder="Tìm tiêu đề, mã ID, email..." aria-label="Tìm nhanh" />
+          <select id="reportFilter" class="hidden" aria-label="Lọc trạng thái báo cáo">
+            <option value="PENDING">Đang chờ (PENDING)</option>
+            <option value="RESOLVED">Đã xử lý</option>
+            <option value="ALL">Tất cả</option>
+          </select>
+          <select id="postFilter" class="hidden" aria-label="Lọc trạng thái bài đăng">
+            <option value="">Tất cả hiển thị</option>
+            <option value="VISIBLE">Đang hiển thị (VISIBLE)</option>
+            <option value="HIDDEN">Đang bị ẩn (HIDDEN)</option>
+          </select>
+          <select id="userFilter" class="hidden" aria-label="Lọc trạng thái tài khoản">
+            <option value="ALL">Tất cả tài khoản</option>
+            <option value="ACTIVE">Đang hoạt động</option>
+            <option value="DISABLED">Đã bị khóa</option>
+            <option value="DELETING">Đang xóa / Đã xóa</option>
+          </select>
+          <select id="legacyFilter" class="hidden" aria-label="Lọc trạng thái ảnh cũ">
+            <option value="PENDING">Chờ đối soát (PENDING)</option>
+            <option value="ALL">Tất cả</option>
+            <option value="REVIEWED">Đã kiểm tra</option>
+            <option value="DELETED">Đã xóa trên Cloudinary</option>
+            <option value="IGNORED">Bỏ qua</option>
+          </select>
+          <button id="refreshBtn" class="btn btn-outline" type="button">Làm mới</button>
+        </div>
+      </header>
+
+      <section id="tab-overview" class="overview-wrap">
+        <div id="overviewKpis" class="kpi-grid"></div>
+        <div class="overview-grid">
+          <div class="chart-card">
+            <h3>Bài đăng theo ngày (7 mốc gần nhất)</h3>
+            <div class="chart-box"><canvas id="chartTimeline"></canvas></div>
+          </div>
+          <div class="chart-card">
+            <h3>Trạng thái xử lý bài đăng</h3>
+            <div class="chart-box"><canvas id="chartStatus"></canvas></div>
+          </div>
+          <div class="chart-card">
+            <h3>Khu vực phát sinh nhiều tin nhất</h3>
+            <div class="chart-box"><canvas id="chartAreas"></canvas></div>
+          </div>
+          <div class="chart-card">
+            <h3>Nhóm đồ vật phổ biến</h3>
+            <div class="chart-box"><canvas id="chartCategories"></canvas></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-reports" class="table-shell hidden">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Trạng thái</th>
+              <th>Bài viết &amp; Lý do</th>
+              <th>Mô tả / Ghi chú</th>
+              <th class="col-actions">Thao tác</th>
+            </tr>
+          </thead>
+          <tbody id="reportsBody"></tbody>
+        </table>
+      </section>
+
+      <section id="tab-posts" class="table-shell hidden">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Hiển thị</th>
+              <th>Tiêu đề &amp; Mã bài</th>
+              <th>Tác giả &amp; Loại</th>
+              <th>Kiểm duyệt</th>
+              <th class="col-actions">Thao tác</th>
+            </tr>
+          </thead>
+          <tbody id="postsBody"></tbody>
+        </table>
+      </section>
+
+      <section id="tab-users" class="table-shell hidden">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Trạng thái</th>
+              <th>Sinh viên</th>
+              <th>Bài đăng</th>
+              <th>Xác thực &amp; Quyền</th>
+              <th class="col-actions">Thao tác</th>
+            </tr>
+          </thead>
+          <tbody id="usersBody"></tbody>
+        </table>
+      </section>
+
+      <section id="tab-legacy" class="table-shell hidden">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Trạng thái</th>
+              <th>URL ảnh &amp; Mã</th>
+              <th>Ghi chú</th>
+              <th class="col-actions">Cập nhật</th>
+            </tr>
+          </thead>
+          <tbody id="legacyBody"></tbody>
+        </table>
+      </section>
+    </main>
+  </div>
+
+  <div id="modalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-card">
+      <h2 id="modalTitle">Xác nhận thao tác</h2>
+      <p id="modalDesc" class="muted"></p>
+      <div class="stack">
+        <label id="reasonGroup">
+          <span>Lý do công khai (chủ bài sẽ nhìn thấy khi bài bị ẩn)</span>
+          <textarea id="modalReason" rows="3" placeholder="Ví dụ: Nội dung quảng cáo/spam không liên quan đồ thất lạc..."></textarea>
+        </label>
+        <label id="noteGroup">
+          <span>Ghi chú nội bộ Admin (tùy chọn)</span>
+          <input id="modalNote" type="text" placeholder="Ghi chú nội bộ..." />
+        </label>
+        <p id="modalError" class="error-banner hidden" role="alert"></p>
+        <div class="modal-actions">
+          <button id="modalCancelBtn" class="btn btn-outline" type="button">Hủy bỏ</button>
+          <button id="modalConfirmBtn" class="btn btn-danger" type="button">Xác nhận</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" aria-live="polite"></div>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+  <script type="module" src="./app.js?v=4"></script>
+</body>
+</html>

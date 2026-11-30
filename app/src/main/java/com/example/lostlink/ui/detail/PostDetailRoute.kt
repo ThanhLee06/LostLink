@@ -15,6 +15,7 @@ fun PostDetailRoute(
     currentUserId: String? = null,
     onPostChanged: ((postId: String, action: String) -> Unit)? = null,
     onPostUnavailable: ((postId: String) -> Unit)? = null,
+    onOpenPost: ((String) -> Unit)? = null,
 ) {
     BackHandler(onBack = onBack)
 
@@ -42,6 +43,7 @@ fun PostDetailRoute(
         onEditPost = onEditPost,
         currentUserId = activeUid,
         onPostChanged = onPostChanged,
+        onOpenPost = onOpenPost,
         onToggleSave = {
             model.toggleSave { msg ->
                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()

@@ -56,6 +56,7 @@ fun PostDetailScreen(
     onEditPost: ((HomePost) -> Unit)? = null,
     currentUserId: String? = null,
     onPostChanged: ((postId: String, action: String) -> Unit)? = null,
+    onOpenPost: ((String) -> Unit)? = null,
     onToggleSave: (() -> Unit)? = null,
     onOpenReport: (() -> Unit)? = null,
     onDismissReport: (() -> Unit)? = null,
@@ -149,6 +150,7 @@ fun PostDetailScreen(
                             currentUserId = activeUserId,
                             onEditPost = onEditPost,
                             onPostChanged = onPostChanged,
+                            onOpenPost = onOpenPost,
                             onBack = onBack,
                             onRetry = onRetry,
                             onOpenReport = onOpenReport,
@@ -169,6 +171,7 @@ private fun DetailContent(
     currentUserId: String? = null,
     onEditPost: ((HomePost) -> Unit)? = null,
     onPostChanged: ((postId: String, action: String) -> Unit)? = null,
+    onOpenPost: ((String) -> Unit)? = null,
     onBack: () -> Unit = {},
     onRetry: () -> Unit = {},
     onOpenReport: (() -> Unit)? = null,
@@ -321,6 +324,17 @@ private fun DetailContent(
                             }
                         }
                     }
+                }
+            }
+            // Khu vực Gợi ý ghép cặp: chỉ hiển thị cho chủ bài đang OPEN và chưa bị ẩn
+            if (isAuthor && !post.isHidden && post.status == "OPEN" && !currentUserId.isNullOrBlank()) {
+                item(key = "matches") {
+                    PostDetailMatchesSection(
+                        post = post,
+                        currentUserId = currentUserId,
+                        onOpenCounterpartPost = onOpenPost,
+                        onPostChanged = onPostChanged,
+                    )
                 }
             }
             // Khu vực Báo cáo bài viết: ẩn hoàn toàn đối với bài đăng của chính bản thân
@@ -913,7 +927,7 @@ private fun DetailFacts(detail: PostDetail) {
 }
 
 @Composable
-private fun DetailSection(title: String, content: @Composable () -> Unit) {
+internal fun DetailSection(title: String, content: @Composable () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(title, color = colors.onSurface, style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })

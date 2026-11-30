@@ -143,6 +143,9 @@ class MainActivity : ComponentActivity() {
                                     onPostUnavailable = { unavailablePostId ->
                                         model.removePost(unavailablePostId)
                                         model.refreshAfterPostModified()
+                                    },
+                                    onOpenPost = { targetPostId ->
+                                        selectedPostId = targetPostId
                                     }
                                 )
                             })
