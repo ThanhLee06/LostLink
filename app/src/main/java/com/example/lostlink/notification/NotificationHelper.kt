@@ -136,6 +136,24 @@ object NotificationHelper {
         prefs.edit().putBoolean("$KEY_IN_APP_ENABLED_PREFIX$cleanUid", enabled).apply()
     }
 
+    /**
+     * Tap target for a notification. Works for foreground (onNewIntent), background and
+     * killed-process starts (onCreate); MainActivity is singleTop and also uses CLEAR_TOP.
+     */
+    internal fun buildOpenPostIntent(context: Context, postId: String?, targetUid: String?): Intent =
+        Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+            val cleanPostId = postId?.trim().orEmpty()
+            if (cleanPostId.isNotEmpty()) {
+                putExtra(PostDetailNavigation.EXTRA_POST_ID, cleanPostId)
+                targetUid?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                    putExtra(NotificationDeepLink.EXTRA_TARGET_UID, it)
+                }
+            }
+        }
+
     @SuppressLint("MissingPermission")
     fun showLocalNotification(
         context: Context,
@@ -143,6 +161,7 @@ object NotificationHelper {
         body: String,
         postId: String? = null,
         notificationId: Int = notificationIdCounter.getAndIncrement(),
+        targetUid: String? = null,
     ): Boolean {
         val appContext = context.applicationContext
         ensureNotificationChannel(appContext)
@@ -151,15 +170,13 @@ object NotificationHelper {
             return false
         }
 
-        val intent = Intent(appContext, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            if (!postId.isNullOrBlank()) {
-                putExtra(PostDetailNavigation.EXTRA_POST_ID, postId.trim())
-            }
-        }
+        val intent = buildOpenPostIntent(appContext, postId, targetUid)
+        // Distinct request code per (post, account) so a PendingIntent from an earlier
+        // process (counter restarts at 1001) can never be recycled with stale extras.
+        val requestCode = "${postId?.trim().orEmpty()}|${targetUid?.trim().orEmpty()}|$notificationId".hashCode()
         val pendingIntent = PendingIntent.getActivity(
             appContext,
-            notificationId,
+            requestCode,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )

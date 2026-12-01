@@ -103,6 +103,9 @@ class PostDetailViewModel(
                 state = when {
                     detail == null -> PostDetailState(id, DetailStatus.NOT_FOUND, isSaved = saved, isSavePending = pending)
                     detail.post.id != id -> PostDetailState(id, DetailStatus.INVALID_DATA, isSaved = saved, isSavePending = pending)
+                    // Defence in depth: never show a Admin-hidden post to anyone but its author.
+                    detail.post.isHidden && detail.post.authorId != account ->
+                        PostDetailState(id, DetailStatus.ACCESS_DENIED)
                     else -> PostDetailState(id, DetailStatus.READY, detail, isSaved = saved, isSavePending = pending)
                 }
             }.onFailure { error ->

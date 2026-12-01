@@ -534,8 +534,8 @@ private fun DetailFailure(state: PostDetailState, onBack: () -> Unit, onRetry: (
         else -> HomeIcon.REFRESH
     }
     val (title, message) = when (state.status) {
-        DetailStatus.NOT_FOUND -> "Không tìm thấy bài đăng" to "Bài đăng không tồn tại hoặc đã được xóa. Bạn có thể quay lại để xem tin khác."
-        DetailStatus.ACCESS_DENIED -> "Chưa thể xem bài đăng" to "Tài khoản hiện tại không có quyền đọc tin này. Hãy quay lại để kiểm tra tài khoản."
+        DetailStatus.NOT_FOUND -> "Bài đăng không còn khả dụng" to "Bài đăng đã bị xóa hoặc không còn tồn tại. Bạn có thể quay lại để xem tin khác."
+        DetailStatus.ACCESS_DENIED -> "Bài đăng không còn khả dụng" to "Bài đăng đã bị ẩn hoặc bạn không còn quyền xem. Hãy quay lại để xem tin khác."
         DetailStatus.NETWORK_ERROR -> "Chưa kết nối được" to "Không tải được bài đăng. Kiểm tra kết nối mạng rồi thử lại."
         DetailStatus.INVALID_ID -> "Mã bài đăng không hợp lệ" to "Hãy quay lại trang chủ và chọn bài đăng khác."
         DetailStatus.INVALID_DATA -> "Chưa đọc được nội dung" to "Bài đăng thiếu thông tin cần thiết. Bạn có thể thử tải lại sau."

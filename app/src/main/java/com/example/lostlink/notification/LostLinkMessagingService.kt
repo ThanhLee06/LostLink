@@ -81,6 +81,7 @@ class LostLinkMessagingService : FirebaseMessagingService() {
                 title = title,
                 body = body,
                 postId = message.data["postId"],
+                targetUid = targetUid?.trim()?.takeIf { it.isNotEmpty() } ?: currentVerifiedUid,
             )
         }
         messageReceivedListener?.invoke(message)
