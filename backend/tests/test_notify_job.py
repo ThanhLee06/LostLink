@@ -934,12 +934,13 @@ async def test_worker_integration_run_batch_claims_executes_retries_and_coexists
     monkeypatch.setattr(notify_handler, "_default_fcm_send", _fcm_attempt_1)
 
     processed_1 = await runner.run_batch(fake_db, batch_size=10, include_media_sweep=False)  # type: ignore[arg-type]
-    assert processed_1 == 2
+    assert processed_1 == 3  # searchJob + notifyJob + mediaCleanupJob
     assert sent_attempt_1 == ["tok_int_dev1", "tok_int_dev2"]
     assert destroyed_assets == ["lostlink/uid-int-owner/asset-int-old"]
 
     ev_after_1 = fake_db.collection("post_events").document("post-int-1_v2").get().to_dict()
     assert ev_after_1 is not None
+    assert ev_after_1["searchJob"]["status"] == "DONE"
     assert ev_after_1["mediaCleanupJob"]["status"] == "DONE"
     assert ev_after_1["notifyJob"]["status"] == "PENDING"
     assert ev_after_1["notifyJob"]["attempts"] == 1
@@ -1037,10 +1038,12 @@ async def test_search_job_dependency_defers_without_consuming_attempts_until_sea
     assert ev_deferred["notifyJob"]["nextRetryAt"] is not None
     assert ev_deferred["notifyJob"]["deferCount"] == 1
 
-    # 2. Even if nextRetryAt expires, run_batch skips claiming CREATE notifyJob while searchJob is PENDING
+    # 2. Even if nextRetryAt expires, run_batch skips claiming CREATE notifyJob while searchJob is PROCESSING
     fake_db.collection("post_events").document("post-new-found_v1").update(
         {
             "notifyJob.nextRetryAt": datetime.now(tz=timezone.utc) - timedelta(seconds=1),
+            "searchJob.status": "PROCESSING",
+            "searchJob.lockExpiresAt": datetime.now(tz=timezone.utc) + timedelta(seconds=60),
             "mediaCleanupJob.status": "SKIPPED",
         }
     )
