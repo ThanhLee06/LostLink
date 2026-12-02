@@ -1,13 +1,10 @@
-
 package com.example.lostlink.ui.detail
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalContext
 import com.example.lostlink.ui.home.HomePost
-import kotlinx.coroutines.launch
 
 @Composable
 fun PostDetailRoute(
@@ -16,7 +13,9 @@ fun PostDetailRoute(
     onBack: () -> Unit,
     onEditPost: ((HomePost) -> Unit)? = null,
     currentUserId: String? = null,
-    onPostChanged: ((postId: String, action: String) -> Unit)? = null
+    onPostChanged: ((postId: String, action: String) -> Unit)? = null,
+    onPostUnavailable: ((postId: String) -> Unit)? = null,
+    onOpenPost: ((String) -> Unit)? = null,
 ) {
     BackHandler(onBack = onBack)
 
@@ -35,24 +34,7 @@ fun PostDetailRoute(
     } ?: PostDetailState(postId, DetailStatus.LOADING)
 
     val activeUid = currentUserId ?: model.currentUserId
-    val snackbarHostState = remember { SnackbarHostState() }
-    val coroutineScope = rememberCoroutineScope()
-
-    fun attemptToggleSave() {
-        model.toggleSave { msg ->
-            coroutineScope.launch {
-                snackbarHostState.currentSnackbarData?.dismiss()
-                val result = snackbarHostState.showSnackbar(
-                    message = msg,
-                    actionLabel = "Thử lại",
-                    duration = SnackbarDuration.Short,
-                )
-                if (result == SnackbarResult.ActionPerformed) {
-                    attemptToggleSave()
-                }
-            }
-        }
-    }
+    val context = LocalContext.current
 
     PostDetailScreen(
         state = visible,
@@ -61,8 +43,37 @@ fun PostDetailRoute(
         onEditPost = onEditPost,
         currentUserId = activeUid,
         onPostChanged = onPostChanged,
-        onToggleSave = ::attemptToggleSave,
-        snackbarHostState = snackbarHostState,
+        onOpenPost = onOpenPost,
+        onToggleSave = {
+            model.toggleSave { msg ->
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }
+        },
+        onOpenReport = {
+            model.openReportDialog { alreadyMsg ->
+                Toast.makeText(context, alreadyMsg, Toast.LENGTH_SHORT).show()
+            }
+        },
+        onDismissReport = model::dismissReportDialog,
+        onSelectReportReason = model::selectReportReason,
+        onUpdateReportDescription = model::updateReportDescription,
+        onSubmitReport = {
+            model.submitReport(
+                onSuccess = { msg ->
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                },
+                onAlreadyReported = { msg ->
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                },
+                onPostUnavailable = { unavailableId, msg ->
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    onPostUnavailable?.invoke(unavailableId)
+                },
+                onError = { msg ->
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                },
+            )
+        },
+        onDismissReportNotice = model::dismissReportNotice,
     )
 }
-

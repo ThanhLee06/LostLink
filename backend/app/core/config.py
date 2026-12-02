@@ -54,7 +54,7 @@ class Settings(BaseSettings):
     backend_api_key: str = "change_me_random_string"
 
     # CORS — comma-separated list of allowed origins
-    cors_origins: str = "http://localhost:3000"
+    cors_origins: str = "http://localhost:8000,http://127.0.0.1:8000,http://localhost:3000"
 
     # Rate limit, media TTL & worker tuning
     wake_rate_limit_max: int = Field(default=10, ge=1)
@@ -66,6 +66,9 @@ class Settings(BaseSettings):
     media_abandoned_ttl_seconds: int = Field(default=86400, ge=60)
     media_signed_upload_window_seconds: int = Field(default=3600, ge=60)
     run_boot_recovery: bool = True
+
+    # Account deletion: max age (seconds) of `auth_time` for re-authentication
+    account_deletion_recent_auth_seconds: int = Field(default=300, ge=30, le=3600)
 
     @field_validator("app_env", "cloudinary_signature_algorithm", mode="before")
     @classmethod

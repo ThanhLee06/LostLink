@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
+import com.example.lostlink.data.BackendApiClient
+import com.example.lostlink.data.BackendApiException
 import com.example.lostlink.data.MyPostsDataSource
 import com.example.lostlink.data.MyPostsRepository
 import com.example.lostlink.data.PostRepository
@@ -37,6 +39,7 @@ class ProfileViewModel(
     private val auth by lazy { FirebaseAuth.getInstance() }
     private val firestore by lazy { FirebaseFirestore.getInstance() }
     private val accounts by lazy { FirebaseAccountRepository() }
+    private val apiClient by lazy { BackendApiClient(auth = auth) }
     private var identity: String? = null
     private var session = 0L
     private var profileRequest = 0L
@@ -50,6 +53,13 @@ class ProfileViewModel(
 
     private val _stateFlow = MutableStateFlow(ProfileState())
     val stateFlow: StateFlow<ProfileState> = _stateFlow.asStateFlow()
+
+    var isDeletingAccount by mutableStateOf(false)
+        private set
+
+    fun cancelAccountDeletion() {
+        isDeletingAccount = false
+    }
 
     var state by mutableStateOf(ProfileState())
         private set
@@ -305,6 +315,7 @@ class ProfileViewModel(
                                 userPosts = posts,
                             )
                         }
+                        loadHiddenModerationReasons(uid, posts, accountSession, request)
                     }
             }
         } else {
@@ -333,8 +344,32 @@ class ProfileViewModel(
                                 userPosts = posts,
                             )
                         }
+                        loadHiddenModerationReasons(uid, posts, accountSession, request)
                     }
                 }
+        }
+    }
+
+    private fun loadHiddenModerationReasons(
+        uid: String,
+        posts: List<HomePost>,
+        accountSession: Long,
+        request: Long,
+    ) {
+        val hiddenIds = posts.filter { it.isHidden }.map { it.id }
+        val repo = mutations ?: return
+        if (hiddenIds.isEmpty()) return
+        viewModelScope.launch {
+            val fetched = mutableMapOf<String, String>()
+            for (postId in hiddenIds) {
+                val reason = repo.readPostModeration(uid, postId)?.reason?.trim()
+                if (!reason.isNullOrEmpty()) {
+                    fetched[postId] = reason
+                }
+            }
+            if (isCurrentSession(uid, accountSession) && request == profileRequest && fetched.isNotEmpty()) {
+                updateState { it.copy(moderationReasons = it.moderationReasons + fetched) }
+            }
         }
     }
 
@@ -343,6 +378,12 @@ class ProfileViewModel(
     }
 
     fun markStatus(post: HomePost, newStatus: String, onDone: ((Result<Unit>) -> Unit)? = null) {
+        if (post.isHidden) {
+            val err = IllegalStateException("Bài đăng đang bị ẩn bởi quản trị viên nên không thể tự khôi phục hoặc đổi trạng thái.")
+            updateState { it.copy(error = err.message) }
+            onDone?.invoke(Result.failure(err))
+            return
+        }
         mutate({ repo, uid -> repo.updatePostStatus(uid, post.id, newStatus) }, {
             updateState { current ->
                 current.copy(userPosts = current.userPosts.map {
@@ -394,6 +435,89 @@ class ProfileViewModel(
 
     fun toggleNotifications() {
         updateState { it.copy(notificationsEnabled = !it.notificationsEnabled) }
+    }
+
+    fun deleteAccount(
+        reason: String? = null,
+        onSuccess: () -> Unit,
+        onRequireReauth: () -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        if (isDeletingAccount) return
+        isDeletingAccount = true
+        viewModelScope.launch {
+            val result = apiClient.requestAccountDeletion(confirm = true, reason = reason)
+            isDeletingAccount = false
+            result.onSuccess {
+                accounts.signOut()
+                onSuccess()
+            }.onFailure { err ->
+                if (err is BackendApiException && err.code == "RECENT_AUTH_REQUIRED") {
+                    onRequireReauth()
+                } else {
+                    onError(err.message ?: "Không thể khởi tạo yêu cầu xóa tài khoản.")
+                }
+            }
+        }
+    }
+
+    val isGoogleUser: Boolean
+        get() = accounts.isGoogleUser()
+
+    fun reauthenticateAndRetryDeletion(
+        password: String,
+        reason: String? = null,
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        if (isDeletingAccount) return
+        isDeletingAccount = true
+        accounts.reauthenticateWithPassword(password) { reauthResult ->
+            if (reauthResult.isFailure) {
+                isDeletingAccount = false
+                val msg = reauthResult.exceptionOrNull()?.message ?: "Mật khẩu không chính xác."
+                onError("Xác thực lại không thành công: $msg")
+                return@reauthenticateWithPassword
+            }
+            viewModelScope.launch {
+                val result = apiClient.requestAccountDeletion(confirm = true, reason = reason)
+                isDeletingAccount = false
+                result.onSuccess {
+                    accounts.signOut()
+                    onSuccess()
+                }.onFailure { err ->
+                    onError(err.message ?: "Không thể khởi tạo yêu cầu xóa tài khoản.")
+                }
+            }
+        }
+    }
+
+    fun reauthenticateWithGoogleAndRetryDeletion(
+        idToken: String,
+        reason: String? = null,
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        if (isDeletingAccount) return
+        isDeletingAccount = true
+        accounts.reauthenticateWithGoogle(idToken) { reauthResult ->
+            if (reauthResult.isFailure) {
+                isDeletingAccount = false
+                val msg = reauthResult.exceptionOrNull()?.message ?: "Xác thực Google không thành công."
+                onError("Xác thực lại không thành công: $msg")
+                return@reauthenticateWithGoogle
+            }
+            viewModelScope.launch {
+                val result = apiClient.requestAccountDeletion(confirm = true, reason = reason)
+                isDeletingAccount = false
+                result.onSuccess {
+                    accounts.signOut()
+                    onSuccess()
+                }.onFailure { err ->
+                    onError(err.message ?: "Không thể khởi tạo yêu cầu xóa tài khoản.")
+                }
+            }
+        }
     }
 
     fun toggleAllowEmailContact(onResult: ((Result<Boolean>) -> Unit)? = null) {

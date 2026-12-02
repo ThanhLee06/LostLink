@@ -1,5 +1,8 @@
 package com.example.lostlink.ui.detail
 
+import com.example.lostlink.data.PostReportBackend
+import com.example.lostlink.data.PostReportRepository
+import com.example.lostlink.data.ReportReason
 import com.example.lostlink.data.SavedPostEntry
 import com.example.lostlink.data.SavedPostResolution
 import com.example.lostlink.data.SavedPostsBackend
@@ -38,6 +41,17 @@ class PostDetailDeepLinkTest {
         override suspend fun unsavePost(uid: String, postId: String) = Result.success(Unit)
     }
 
+    private class NoopReportBackend : PostReportBackend {
+        override suspend fun hasUserReportedPost(uid: String, postId: String) = Result.success(false)
+        override suspend fun checkPostReportable(uid: String, postId: String) = Result.success(Unit)
+        override suspend fun createReport(
+            uid: String,
+            postId: String,
+            reason: ReportReason,
+            description: String?,
+        ) = Result.success(Unit)
+    }
+
     private class FakeSource(var uid: String?) : PostDetailSource {
         override val activeUserId: String? get() = uid
         private var accountCallback: ((String?) -> Unit)? = null
@@ -64,8 +78,11 @@ class PostDetailDeepLinkTest {
         ),
     )
 
-    private fun newModel(source: FakeSource) =
-        PostDetailViewModel(source, SavedPostsRepository(NoopBackend(), { source.uid }))
+    private fun newModel(source: FakeSource) = PostDetailViewModel(
+        source,
+        SavedPostsRepository(NoopBackend(), { source.uid }),
+        PostReportRepository(NoopReportBackend(), { source.uid }),
+    )
 
     private fun signedIn(uid: String = "viewer", result: Result<PostDetail?>? = null): Pair<FakeSource, PostDetailViewModel> {
         val source = FakeSource(null).apply { autoResult = result }
