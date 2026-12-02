@@ -1,6 +1,8 @@
 package com.example.lostlink.ui.profile
 
 import android.app.Activity
+import android.Manifest
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -34,7 +36,15 @@ import androidx.compose.ui.unit.dp
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.android.gms.common.api.ApiException
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.lostlink.BuildConfig
+import com.example.lostlink.data.FcmTokenRepository
+import com.example.lostlink.notification.NotificationHelper
+import com.example.lostlink.notification.NotificationPermissionRationaleDialog
 import com.example.lostlink.ui.home.FeedNotice
+import kotlinx.coroutines.launch
 import com.example.lostlink.ui.home.HomeIcon
 import com.example.lostlink.ui.home.HomePost
 import com.example.lostlink.ui.home.HomeTokens
@@ -63,6 +73,56 @@ fun ProfileScreen(
     var deleteReason by remember { mutableStateOf("") }
     var reauthPassword by remember { mutableStateOf("") }
     var reauthError by remember { mutableStateOf<String?>(null) }
+    var showNotificationSettingsDialog by remember { mutableStateOf(false) }
+    var hasSystemNotificationPermission by remember {
+        mutableStateOf(NotificationHelper.hasNotificationPermission(context))
+    }
+    var inAppNotificationsEnabled by remember(state.profile.userId) {
+        mutableStateOf(NotificationHelper.isInAppNotificationEnabled(context, state.profile.userId))
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val coroutineScope = rememberCoroutineScope()
+
+    DisposableEffect(lifecycleOwner, context, state.profile.userId) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val granted = NotificationHelper.hasNotificationPermission(context)
+                hasSystemNotificationPermission = granted
+                val uid = state.profile.userId
+                inAppNotificationsEnabled = NotificationHelper.isInAppNotificationEnabled(context, uid)
+                if (granted && inAppNotificationsEnabled && uid.isNotBlank()) {
+                    coroutineScope.launch {
+                        FcmTokenRepository.getInstance(context).syncCurrentToken(expectedUid = uid)
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val profilePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { isGranted ->
+        hasSystemNotificationPermission = NotificationHelper.hasNotificationPermission(context)
+        if (isGranted) {
+            NotificationHelper.ensureNotificationChannel(context)
+            inAppNotificationsEnabled = true
+            if (!state.notificationsEnabled) {
+                viewModel.toggleNotifications()
+            }
+            val uid = state.profile.userId
+            if (uid.isNotBlank()) {
+                NotificationHelper.setInAppNotificationEnabled(context, uid, true)
+                coroutineScope.launch {
+                    FcmTokenRepository.getInstance(context).syncCurrentToken(expectedUid = uid, force = true)
+                }
+            }
+            Toast.makeText(context, "Đã bật thông báo", Toast.LENGTH_SHORT).show()
+        } else {
+            showNotificationSettingsDialog = true
+        }
+    }
 
     var postToDelete by remember { mutableStateOf<HomePost?>(null) }
     var postToResolve by remember { mutableStateOf<HomePost?>(null) }
@@ -226,7 +286,12 @@ fun ProfileScreen(
                                         post.status.equals("CLOSED", ignoreCase = true)
                                 if (isResolved) {
                                     viewModel.markStatus(post, "OPEN") { result ->
-                                        if (result.isSuccess) onPostChanged?.invoke(post.id, "OPEN")
+                                        result.onSuccess {
+                                            onPostChanged?.invoke(post.id, "OPEN")
+                                            Toast.makeText(context, "Đã mở lại bài đăng", Toast.LENGTH_SHORT).show()
+                                        }.onFailure { err ->
+                                            Toast.makeText(context, err.localizedMessage ?: "Không thể cập nhật trạng thái.", Toast.LENGTH_LONG).show()
+                                        }
                                     }
                                 } else {
                                     postToResolve = post
@@ -280,11 +345,48 @@ fun ProfileScreen(
                         OptionRow(
                             icon = HomeIcon.BELL,
                             title = "Thông báo",
-                            trailingText = if (state.notificationsEnabled) "Đang bật" else "Đã tắt",
+                            trailingText = if (
+                                inAppNotificationsEnabled &&
+                                hasSystemNotificationPermission
+                            ) "Đang bật" else "Đã tắt",
                             onClick = {
-                                viewModel.toggleNotifications()
-                                val msg = if (!state.notificationsEnabled) "Đã bật thông báo" else "Đã tắt thông báo"
-                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                hasSystemNotificationPermission = NotificationHelper.hasNotificationPermission(context)
+                                if (!hasSystemNotificationPermission) {
+                                    val uid = state.profile.userId
+                                    if (
+                                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                        uid.isNotBlank() &&
+                                        !NotificationHelper.hasBeenPromptedForUser(context, uid)
+                                    ) {
+                                        NotificationHelper.markPromptedForUser(context, uid)
+                                        profilePermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    } else {
+                                        showNotificationSettingsDialog = true
+                                    }
+                                } else {
+                                    val nextEnabled = !inAppNotificationsEnabled
+                                    inAppNotificationsEnabled = nextEnabled
+                                    if (state.notificationsEnabled != nextEnabled) {
+                                        viewModel.toggleNotifications()
+                                    }
+                                    val uid = state.profile.userId
+                                    if (uid.isNotBlank()) {
+                                        NotificationHelper.setInAppNotificationEnabled(context, uid, nextEnabled)
+                                        coroutineScope.launch {
+                                            val repo = FcmTokenRepository.getInstance(context)
+                                            if (nextEnabled) {
+                                                repo.syncCurrentToken(expectedUid = uid, force = true)
+                                            } else {
+                                                repo.revokeCurrentInstallationToken(
+                                                    expectedUid = uid,
+                                                    deleteDocument = false,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    val msg = if (nextEnabled) "Đã bật thông báo" else "Đã tắt thông báo"
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                }
                             }
                         )
                         HorizontalDivider(color = colors.outlineVariant)
@@ -304,6 +406,24 @@ fun ProfileScreen(
                                 showDeleteAccountDialog = true
                             }
                         )
+                        if (BuildConfig.DEBUG) {
+                            HorizontalDivider(color = colors.outlineVariant)
+                            OptionRow(
+                                icon = HomeIcon.BELL,
+                                title = "Gửi thông báo thử nghiệm (Debug)",
+                                onClick = {
+                                    if (NotificationHelper.showDebugTestNotification(context)) {
+                                        Toast.makeText(
+                                            context,
+                                            "Đã gửi thông báo thử nghiệm (Debug)",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    } else {
+                                        showNotificationSettingsDialog = true
+                                    }
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -341,6 +461,18 @@ fun ProfileScreen(
     }
 
     // Dialogs
+    if (showNotificationSettingsDialog) {
+        NotificationPermissionRationaleDialog(
+            onOpenSettings = {
+                showNotificationSettingsDialog = false
+                NotificationHelper.openAppNotificationSettings(context)
+            },
+            onDismiss = {
+                showNotificationSettingsDialog = false
+            },
+        )
+    }
+
     if (postToClose != null) {
         val post = postToClose!!
         AlertDialog(
@@ -364,7 +496,12 @@ fun ProfileScreen(
                 TextButton(
                     onClick = {
                         viewModel.markStatus(post, "CLOSED") { result ->
-                            if (result.isSuccess) onPostChanged?.invoke(post.id, "CLOSED")
+                            result.onSuccess {
+                                onPostChanged?.invoke(post.id, "CLOSED")
+                                Toast.makeText(context, "Đã tạm đóng bài đăng", Toast.LENGTH_SHORT).show()
+                            }.onFailure { err ->
+                                Toast.makeText(context, err.localizedMessage ?: "Không thể cập nhật trạng thái.", Toast.LENGTH_LONG).show()
+                            }
                         }
                         postToClose = null
                     }
@@ -402,7 +539,12 @@ fun ProfileScreen(
                 TextButton(
                     onClick = {
                         viewModel.markStatus(post, "RESOLVED") { result ->
-                            if (result.isSuccess) onPostChanged?.invoke(post.id, "RESOLVED")
+                            result.onSuccess {
+                                onPostChanged?.invoke(post.id, "RESOLVED")
+                                Toast.makeText(context, "Đã cập nhật trạng thái hoàn tất", Toast.LENGTH_SHORT).show()
+                            }.onFailure { err ->
+                                Toast.makeText(context, err.localizedMessage ?: "Không thể cập nhật trạng thái.", Toast.LENGTH_LONG).show()
+                            }
                         }
                         postToResolve = null
                     }
@@ -431,7 +573,12 @@ fun ProfileScreen(
                 TextButton(
                     onClick = {
                         viewModel.deletePost(post.id) { result ->
-                            if (result.isSuccess) onPostChanged?.invoke(post.id, "DELETED")
+                            result.onSuccess {
+                                onPostChanged?.invoke(post.id, "DELETED")
+                                Toast.makeText(context, "Đã xoá bài đăng", Toast.LENGTH_SHORT).show()
+                            }.onFailure { err ->
+                                Toast.makeText(context, err.localizedMessage ?: "Không thể xoá bài đăng.", Toast.LENGTH_LONG).show()
+                            }
                         }
                         postToDelete = null
                     }

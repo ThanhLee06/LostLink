@@ -193,6 +193,9 @@ class PostDetailViewModel(
                         reportInfo = reportInfo,
                         isReportPending = reportPending,
                     )
+                    // Defence in depth: never show an Admin-hidden post to anyone but its author.
+                    detail.post.isHidden && detail.post.authorId != account ->
+                        PostDetailState(id, DetailStatus.ACCESS_DENIED)
                     else -> PostDetailState(
                         id = id,
                         status = DetailStatus.READY,

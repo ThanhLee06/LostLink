@@ -19,10 +19,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.lostlink.notification.NotificationPermissionEffect
 import com.example.lostlink.ui.myposts.MyPostsScreen
 import com.example.lostlink.ui.profile.ProfileScreen
 import com.example.lostlink.ui.profile.ProfileViewModel
 import com.example.lostlink.ui.saved.SavedPostsScreen
+import kotlinx.coroutines.launch
 
 @Composable
 fun HomeRoute(
@@ -46,6 +48,27 @@ fun HomeRoute(
     var resetSearchRequest by rememberSaveable { mutableIntStateOf(0) }
 
     val savedScreens = rememberSaveableStateHolder()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
+
+    NotificationPermissionEffect(
+        currentUserId = model.accounts.currentUserId,
+        isUserVerifiedAndAllowed = model.state.allowed && model.accounts.isUserLoggedInAndVerified,
+    )
+
+    fun showSaveRetrySnackbar(message: String, onRetry: () -> Unit) {
+        coroutineScope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val result = snackbarHostState.showSnackbar(
+                message = message,
+                actionLabel = "Thử lại",
+                duration = SnackbarDuration.Short,
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                onRetry()
+            }
+        }
+    }
 
     fun createPost(lost: Boolean) {
         if (
@@ -155,6 +178,7 @@ fun HomeRoute(
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
             contentWindowInsets = WindowInsets.safeDrawing,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
                 HomeNavigation(
                     selected = selected,
@@ -282,9 +306,12 @@ fun HomeRoute(
                                 onSearchRetry = model::retrySearch,
                                 onSearchMore = model::loadMoreSearch,
                                 onToggleSave = { post ->
-                                    model.toggleSavePost(post.id, post.title) { msg ->
-                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    fun attemptSave() {
+                                        model.toggleSavePost(post.id, post.title) { msg ->
+                                            showSaveRetrySnackbar(msg, ::attemptSave)
+                                        }
                                     }
+                                    attemptSave()
                                 },
                             )
                         }

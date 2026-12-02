@@ -3,6 +3,7 @@ package com.example.lostlink
 import android.graphics.Color
 import android.content.Intent
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -20,8 +21,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
+import com.example.lostlink.data.FcmTokenRepository
 import com.example.lostlink.data.FirebaseAccountRepository
+import com.example.lostlink.notification.DeepLinkDecision
+import com.example.lostlink.notification.DeepLinkParse
+import com.example.lostlink.notification.DeepLinkRequest
+import com.example.lostlink.notification.LostLinkMessagingService
+import com.example.lostlink.notification.NotificationDeepLink
+import com.example.lostlink.notification.NotificationHelper
 import com.example.lostlink.ui.auth.AuthScreen
+import kotlinx.coroutines.launch
 import com.example.lostlink.ui.home.HomeRoute
 import com.example.lostlink.ui.home.HomeViewModel
 import com.example.lostlink.ui.home.HomeTheme
@@ -35,11 +45,19 @@ import com.example.lostlink.ui.post.PostFormViewModel
 import com.google.firebase.auth.FirebaseAuth
 
 class MainActivity : ComponentActivity() {
-    private var pendingPostId by mutableStateOf<String?>(null)
+    private var pendingLink by mutableStateOf<DeepLinkRequest?>(null)
+    private val deepLinkAccounts by lazy { FirebaseAccountRepository() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        pendingPostId = intent.getStringExtra(PostDetailNavigation.EXTRA_POST_ID)
+        LostLinkMessagingService.checkMessagingAndFetchToken()
+        if (savedInstanceState != null) {
+            savedInstanceState.getString(STATE_PENDING_POST_ID)?.let { id ->
+                pendingLink = DeepLinkRequest(id, savedInstanceState.getString(STATE_PENDING_TARGET_UID))
+            }
+        } else {
+            handleNotificationIntent(intent)
+        }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.BLACK),
@@ -52,9 +70,13 @@ class MainActivity : ComponentActivity() {
             val auth = remember { FirebaseAuth.getInstance() }
             fun activeAccount() = accounts.currentUserId.takeIf { accounts.isUserLoggedInAndVerified }
             var accountId by remember { mutableStateOf(activeAccount()) }
+            var signingOut by remember { mutableStateOf(false) }
             DisposableEffect(auth) {
                 fun updateAccount() {
                     val next = activeAccount()
+                    if (next != accountId) {
+                        NotificationHelper.cancelAllNotifications(applicationContext)
+                    }
                     postFormModel.bindUser(next)
                     accountId = next
                 }
@@ -71,11 +93,24 @@ class MainActivity : ComponentActivity() {
                 var editingPost by remember { mutableStateOf<HomePost?>(null) }
 
                 fun closeDetail() { selectedPostId = null; detailModel.clearSelection() }
-                LaunchedEffect(pendingPostId) {
-                    pendingPostId?.let { id ->
-                        selectedPostId = id
-                        pendingPostId = null
-                        intent.removeExtra(PostDetailNavigation.EXTRA_POST_ID)
+                LaunchedEffect(pendingLink, accountId) {
+                    val request = pendingLink ?: return@LaunchedEffect
+                    when (val decision = NotificationDeepLink.decide(request, accountId)) {
+                        is DeepLinkDecision.Open -> {
+                            pendingLink = null
+                            isCreatingPost = false
+                            editingPost = null
+                            selectedPostId = decision.postId
+                        }
+                        DeepLinkDecision.WrongAccount -> {
+                            pendingLink = null
+                            Toast.makeText(
+                                applicationContext,
+                                "Thông báo này không dành cho tài khoản hiện tại.",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                        DeepLinkDecision.WaitForLogin -> Unit
                     }
                 }
 
@@ -152,13 +187,33 @@ class MainActivity : ComponentActivity() {
                         },
                         onReturnHome = ::closeDetail,
                         onSignOut = {
-                            closeDetail()
-                            isCreatingPost = false
-                            editingPost = null
-                            pendingPostId = null
-                            intent.removeExtra(PostDetailNavigation.EXTRA_POST_ID)
-                            accounts.signOut()
-                            accountId = null
+                            if (!signingOut) {
+                                signingOut = true
+                                val uidToRevoke = accountId ?: accounts.currentUserId
+                                closeDetail()
+                                isCreatingPost = false
+                                editingPost = null
+                                pendingLink = null
+                                intent.removeExtra(PostDetailNavigation.EXTRA_POST_ID)
+                                intent.removeExtra(NotificationDeepLink.EXTRA_TARGET_UID)
+                                lifecycleScope.launch {
+                                    try {
+                                        FcmTokenRepository.getInstance(applicationContext)
+                                            .signOutWithTokenCleanup(
+                                                expectedUid = uidToRevoke,
+                                                onClearLocalNotifications = {
+                                                    NotificationHelper.cancelAllNotifications(applicationContext)
+                                                },
+                                                onSignOutAuth = {
+                                                    accounts.signOut()
+                                                    accountId = null
+                                                },
+                                            )
+                                    } finally {
+                                        signingOut = false
+                                    }
+                                }
+                            }
                         }
                     )
                 }
@@ -176,6 +231,56 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        pendingPostId = intent.getStringExtra(PostDetailNavigation.EXTRA_POST_ID)
+        handleNotificationIntent(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pendingLink?.let {
+            outState.putString(STATE_PENDING_POST_ID, it.postId)
+            outState.putString(STATE_PENDING_TARGET_UID, it.targetUid)
+        }
+    }
+
+
+    private fun handleNotificationIntent(source: Intent?) {
+        if (source == null) return
+        if (source.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) {
+            // Re-delivered historical Intent (recents): never re-navigate.
+            source.removeExtra(PostDetailNavigation.EXTRA_POST_ID)
+            source.removeExtra(NotificationDeepLink.EXTRA_TARGET_UID)
+            return
+        }
+        val parsed = NotificationDeepLink.parse(
+            source.getStringExtra(PostDetailNavigation.EXTRA_POST_ID),
+            source.getStringExtra(NotificationDeepLink.EXTRA_TARGET_UID),
+        )
+        source.removeExtra(PostDetailNavigation.EXTRA_POST_ID)
+        source.removeExtra(NotificationDeepLink.EXTRA_TARGET_UID)
+        when (parsed) {
+            DeepLinkParse.None -> Unit
+            DeepLinkParse.Invalid -> Toast.makeText(
+                applicationContext,
+                "Bài đăng không còn khả dụng",
+                Toast.LENGTH_LONG,
+            ).show()
+            is DeepLinkParse.Valid -> {
+                // Latest tap wins when several notifications are opened in succession.
+                pendingLink = parsed.request
+                val signedIn = deepLinkAccounts.currentUserId.takeIf { deepLinkAccounts.isUserLoggedInAndVerified }
+                if (signedIn == null) {
+                    Toast.makeText(
+                        applicationContext,
+                        "Vui lòng đăng nhập để xem bài đăng từ thông báo.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
+        }
+    }
+
+    private companion object {
+        const val STATE_PENDING_POST_ID = "pending_deeplink_post_id"
+        const val STATE_PENDING_TARGET_UID = "pending_deeplink_target_uid"
     }
 }

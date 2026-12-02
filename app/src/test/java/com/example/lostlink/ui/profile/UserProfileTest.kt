@@ -1,11 +1,34 @@
 package com.example.lostlink.ui.profile
 
 import com.example.lostlink.ui.home.HomePost
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class UserProfileTest {
+    private val dispatcher = StandardTestDispatcher()
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(dispatcher)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
     @Test fun closedPostsStayInCompletedTabRatherThanOpen() {
         val closed = HomePost("closed", "Ví", "LOST", "Thư viện", 1, status = "CLOSED")
         val state = ProfileState(userPosts = listOf(closed), selectedTab = ProfilePostTab.COMPLETED)
@@ -84,5 +107,65 @@ class UserProfileTest {
     fun allowEmailContact_defaultsToTrue() {
         val defaultProfile = UserProfile()
         assertTrue("Mặc định cho phép xem email liên hệ phải là true", defaultProfile.allowEmailContact)
+    }
+
+    @Test
+    fun profileViewModel_realtimePostsFlow_updatesPostsAndCountsOnCreateEditStatusAndDelete() = runTest(dispatcher) {
+        val postsFlow = MutableSharedFlow<List<HomePost>>(replay = 1)
+        val vm = ProfileViewModel(autoInitAuth = false)
+        vm.bindUserPostsFlowForTesting("uid-student-1", postsFlow)
+
+        // 1. Initial state: 1 OPEN post
+        val postA = HomePost("post-a", "Mất ví đen", "LOST", "Thư viện", 1000L, status = "OPEN")
+        postsFlow.emit(listOf(postA))
+        advanceUntilIdle()
+
+        assertFalse(vm.state.loading)
+        assertEquals(1, vm.state.totalPostsCount)
+        assertEquals(1, vm.state.openPostsCount)
+        assertEquals(0, vm.state.completedPostsCount)
+        assertEquals(listOf(postA), vm.stateFlow.value.userPosts)
+
+        // 2. User creates a new post on PostFormScreen -> realtime flow emits 2 OPEN posts
+        val postB = HomePost("post-b", "Nhặt thẻ SV", "FOUND", "Căn tin", 2000L, status = "OPEN")
+        postsFlow.emit(listOf(postB, postA))
+        advanceUntilIdle()
+
+        assertEquals(2, vm.state.totalPostsCount)
+        assertEquals(2, vm.state.openPostsCount)
+        assertEquals(0, vm.state.completedPostsCount)
+        assertEquals(listOf("post-b", "post-a"), vm.state.filteredPosts.map { it.id })
+
+        // 3. User edits postA title & transitions postB to RESOLVED -> realtime flow emits updated list
+        val postAEdited = postA.copy(title = "Mất ví da màu đen (đã sửa)")
+        val postBResolved = postB.copy(status = "RESOLVED")
+        postsFlow.emit(listOf(postBResolved, postAEdited))
+        advanceUntilIdle()
+
+        assertEquals(2, vm.state.totalPostsCount)
+        assertEquals(1, vm.state.openPostsCount)
+        assertEquals(1, vm.state.completedPostsCount)
+        assertEquals("Mất ví da màu đen (đã sửa)", vm.state.filteredPosts.single().title)
+
+        // Switch to COMPLETED tab -> sees postBResolved
+        vm.selectTab(ProfilePostTab.COMPLETED)
+        assertEquals(listOf("post-b"), vm.state.filteredPosts.map { it.id })
+
+        // 4. User temporarily closes postAEdited (CLOSED) -> moves to COMPLETED count
+        val postAClosed = postAEdited.copy(status = "CLOSED")
+        postsFlow.emit(listOf(postBResolved, postAClosed))
+        advanceUntilIdle()
+
+        assertEquals(2, vm.state.totalPostsCount)
+        assertEquals(0, vm.state.openPostsCount)
+        assertEquals(2, vm.state.completedPostsCount)
+
+        // 5. User deletes postBResolved -> realtime flow emits remaining 1 post
+        postsFlow.emit(listOf(postAClosed))
+        advanceUntilIdle()
+
+        assertEquals(1, vm.state.totalPostsCount)
+        assertEquals(0, vm.state.openPostsCount)
+        assertEquals(1, vm.state.completedPostsCount)
     }
 }

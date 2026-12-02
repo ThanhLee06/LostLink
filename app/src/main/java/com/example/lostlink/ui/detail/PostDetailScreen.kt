@@ -58,6 +58,7 @@ fun PostDetailScreen(
     onPostChanged: ((postId: String, action: String) -> Unit)? = null,
     onOpenPost: ((String) -> Unit)? = null,
     onToggleSave: (() -> Unit)? = null,
+    snackbarHostState: SnackbarHostState? = null,
     onOpenReport: (() -> Unit)? = null,
     onDismissReport: (() -> Unit)? = null,
     onSelectReportReason: ((ReportReason) -> Unit)? = null,
@@ -80,7 +81,8 @@ fun PostDetailScreen(
         )
     }
 
-    Column(Modifier.fillMaxSize().background(colors.background).testTag("post-detail")) {
+    Box(Modifier.fillMaxSize().background(colors.background).testTag("post-detail")) {
+        Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack, modifier = Modifier.size(HomeTokens.Target)
                 .semantics { contentDescription = "Quay lại trang chủ" }) {
@@ -160,6 +162,13 @@ fun PostDetailScreen(
                 }
                 else -> DetailFailure(state, onBack, onRetry)
             }
+        }
+        }
+        if (snackbarHostState != null) {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
         }
     }
 }
@@ -963,10 +972,10 @@ private fun DetailFailure(state: PostDetailState, onBack: () -> Unit, onRetry: (
             if (customMsg != null) {
                 "Bài đăng không còn khả dụng" to customMsg
             } else {
-                "Không tìm thấy bài đăng" to "Bài đăng không tồn tại hoặc đã được xóa. Bạn có thể quay lại để xem tin khác."
+                "Bài đăng không còn khả dụng" to "Bài đăng đã bị xóa hoặc không còn tồn tại. Bạn có thể quay lại để xem tin khác."
             }
         }
-        DetailStatus.ACCESS_DENIED -> "Chưa thể xem bài đăng" to "Tài khoản hiện tại không có quyền đọc tin này. Hãy quay lại để kiểm tra tài khoản."
+        DetailStatus.ACCESS_DENIED -> "Bài đăng không còn khả dụng" to "Bài đăng đã bị ẩn hoặc bạn không còn quyền xem. Hãy quay lại để xem tin khác."
         DetailStatus.NETWORK_ERROR -> "Chưa kết nối được" to "Không tải được bài đăng. Kiểm tra kết nối mạng rồi thử lại."
         DetailStatus.INVALID_ID -> "Mã bài đăng không hợp lệ" to "Hãy quay lại trang chủ và chọn bài đăng khác."
         DetailStatus.INVALID_DATA -> "Chưa đọc được nội dung" to "Bài đăng thiếu thông tin cần thiết. Bạn có thể thử tải lại sau."

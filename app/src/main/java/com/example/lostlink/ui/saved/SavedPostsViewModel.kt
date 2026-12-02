@@ -23,13 +23,19 @@ sealed interface SavedPostItem {
     data class Unavailable(override val postId: String) : SavedPostItem
 }
 
+data class SavedActionError(
+    val postId: String,
+    val message: String,
+    val isRemoveAction: Boolean,
+)
+
 data class SavedPostsState(
     val loading: Boolean = false,
     val items: List<SavedPostItem> = emptyList(),
     val savedPostIds: Set<String> = emptySet(),
     val pendingPostIds: Set<String> = emptySet(),
     val error: String? = null,
-    val userMessage: String? = null,
+    val actionError: SavedActionError? = null,
 )
 
 class SavedPostsViewModel(
@@ -102,7 +108,13 @@ class SavedPostsViewModel(
             repository.toggleSave(postId).onFailure { err ->
                 if (err is SaveInProgressException) return@onFailure
                 _state.update {
-                    it.copy(userMessage = err.localizedMessage ?: "Không thể cập nhật trạng thái lưu.")
+                    it.copy(
+                        actionError = SavedActionError(
+                            postId = postId,
+                            message = err.localizedMessage ?: "Không thể cập nhật trạng thái lưu.",
+                            isRemoveAction = false,
+                        )
+                    )
                 }
             }
         }
@@ -113,14 +125,29 @@ class SavedPostsViewModel(
             repository.unsave(postId).onFailure { err ->
                 if (err is SaveInProgressException) return@onFailure
                 _state.update {
-                    it.copy(userMessage = err.localizedMessage ?: "Không thể gỡ bài viết khỏi danh sách.")
+                    it.copy(
+                        actionError = SavedActionError(
+                            postId = postId,
+                            message = err.localizedMessage ?: "Không thể gỡ bài viết khỏi danh sách.",
+                            isRemoveAction = true,
+                        )
+                    )
                 }
             }
         }
     }
 
-    fun clearUserMessage() {
-        _state.update { it.copy(userMessage = null) }
+    fun retryFailedAction(actionError: SavedActionError) {
+        clearActionError()
+        if (actionError.isRemoveAction) {
+            removeSavedPost(actionError.postId)
+        } else {
+            toggleSave(actionError.postId)
+        }
+    }
+
+    fun clearActionError() {
+        _state.update { it.copy(actionError = null) }
     }
 
     private fun syncPostListeners(entries: List<SavedPostEntry>) {
