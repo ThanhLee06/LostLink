@@ -430,4 +430,12 @@ class PostDetailReportTest {
         assertEquals(ReportReason.SPAM, info.reason)
         assertEquals("Đã xác minh bài viết hợp lệ.", info.publicNote)
     }
+
+    @Test
+    fun reportStatusFromCode_supportsAdminDismissedAndRestored() {
+        assertEquals(ReportStatus.DISMISSED, ReportStatus.fromCode("DISMISSED"))
+        assertTrue(ReportStatus.DISMISSED.isProcessed)
+        assertEquals(ReportStatus.RESOLVED_RESTORED, ReportStatus.fromCode("RESOLVED_RESTORED"))
+        assertTrue(ReportStatus.RESOLVED_RESTORED.isProcessed)
+    }
 }

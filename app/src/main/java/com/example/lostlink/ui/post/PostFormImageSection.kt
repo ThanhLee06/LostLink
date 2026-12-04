@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
+import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
@@ -59,8 +60,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -74,6 +77,7 @@ fun PostFormImageSection(
 ) {
     val context = LocalContext.current
     var showSourceSheet by rememberSaveable { mutableStateOf(false) }
+    var pendingCameraUri by rememberSaveable { mutableStateOf<Uri?>(null) }
 
     // Xử lý kết quả trả về từ bộ chọn ảnh
     val handleUriResult: (Uri?) -> Unit = { uri ->
@@ -103,6 +107,16 @@ fun PostFormImageSection(
         contract = ActivityResultContracts.GetContent(),
         onResult = handleUriResult
     )
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val capturedUri = pendingCameraUri
+        pendingCameraUri = null
+        if (success && capturedUri != null) {
+            handleUriResult(capturedUri)
+        }
+    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -371,10 +385,69 @@ fun PostFormImageSection(
                 }
 
                 Text(
-                    "Bạn có thể chọn ảnh từ thư viện hoặc duyệt trực tiếp tệp ảnh trong bộ nhớ máy:",
+                    "Bạn có thể chụp ảnh trực tiếp, chọn từ thư viện hoặc duyệt tệp trong bộ nhớ máy:",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.outline
                 )
+
+                // Chụp ảnh trực tiếp
+                Surface(
+                    onClick = {
+                        showSourceSheet = false
+                        try {
+                            val cameraDir = File(context.cacheDir, "camera").apply { mkdirs() }
+                            val photoFile = File.createTempFile("lostlink_${System.currentTimeMillis()}_", ".jpg", cameraDir)
+                            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photoFile)
+                            pendingCameraUri = uri
+                            cameraLauncher.launch(uri)
+                        } catch (e: Exception) {
+                            pendingCameraUri = null
+                            onImageError("Không thể mở máy ảnh: ${e.localizedMessage ?: "Vui lòng thử lại"}")
+                        }
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.tertiaryContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Outlined.CameraAlt,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Chụp ảnh trực tiếp (Camera)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                "Chụp ảnh món đồ ngay bằng máy ảnh",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.outline
+                            )
+                        }
+                        Icon(
+                            Icons.AutoMirrored.Rounded.ArrowForward,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.outline,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
 
                 // Thư viện ảnh
                 Surface(

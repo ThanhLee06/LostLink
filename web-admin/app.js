@@ -18,11 +18,29 @@ const TAB_META = {
 const state = { tab: "overview", stats: null, reports: [], posts: [], users: [], legacy: [] };
 const charts = {};
 let pendingModal = null;
+let toastTimer = null;
 
 const showToast = (msg) => {
-  $("toast").textContent = msg;
-  $("toast").classList.remove("hidden");
-  setTimeout(() => $("toast").classList.add("hidden"), 3000);
+  const toastEl = $("toast");
+  toastEl.textContent = msg;
+  toastEl.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.add("hidden"), 3000);
+};
+
+const postThumb = (imageUrl, title) => {
+  if (!imageUrl) return null;
+  const link = el("a", "post-thumb-link");
+  link.href = imageUrl;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.title = "Mở ảnh bài viết";
+  const img = el("img", "post-thumb");
+  img.src = imageUrl;
+  img.alt = title || "Ảnh bài viết";
+  img.loading = "lazy";
+  link.append(img);
+  return link;
 };
 
 const el = (tag, cls, text) => {
@@ -175,11 +193,17 @@ function renderReports() {
     const tdStatus = el("td"), tdPost = el("td"), tdDesc = el("td"), tdAct = el("td");
 
     tdStatus.append(el("span", r.status === "PENDING" ? "tag tag-warn" : "tag tag-ok", r.status));
-    tdPost.append(
+    const postWrap = el("div", "post-cell");
+    const thumb = postThumb(r.post?.imageUrl, r.post?.title);
+    if (thumb) postWrap.append(thumb);
+    const postText = el("div", "post-cell-text");
+    postText.append(
       el("div", "cell-title", r.post ? r.post.title : `Bài viết #${r.postId}`),
       el("div", "cell-sub mono", `ID: ${r.reportId}`),
       el("div", "cell-sub", `Lý do báo cáo: ${r.reason}${r.post ? ` | ${pTypeLabel(r.post.type)} (${r.post.moderationStatus})` : ""}`)
     );
+    postWrap.append(postText);
+    tdPost.append(postWrap);
 
     if (r.description) tdDesc.append(el("div", "callout", `Mô tả: ${r.description}`));
     if (r.publicNote) tdDesc.append(el("div", "callout", `Xử lý: ${r.publicNote}`));
@@ -235,7 +259,13 @@ function renderPosts() {
     const isVisible = p.moderationStatus === "VISIBLE";
 
     tdStatus.append(el("span", isVisible ? "tag tag-ok" : "tag tag-danger", p.moderationStatus));
-    tdTitle.append(el("div", "cell-title", p.title), el("div", "cell-sub mono", p.postId));
+    const titleWrap = el("div", "post-cell");
+    const thumb = postThumb(p.imageUrl, p.title);
+    if (thumb) titleWrap.append(thumb);
+    const titleText = el("div", "post-cell-text");
+    titleText.append(el("div", "cell-title", p.title), el("div", "cell-sub mono", p.postId));
+    titleWrap.append(titleText);
+    tdTitle.append(titleWrap);
     tdAuthor.append(el("div", "", p.authorName || p.authorId), el("div", "cell-sub", `${pTypeLabel(p.type)} | ${p.status} | v${p.version}`));
 
     if (p.moderationReason) tdMod.append(el("div", "callout callout-danger", `Lý do ẩn: ${p.moderationReason}`));
@@ -427,11 +457,22 @@ $("logoutBtn").onclick = () => signOut(auth);
 $("loginForm").onsubmit = async (e) => {
   e.preventDefault();
   loginError.classList.add("hidden");
+  const submitBtn = $("loginForm").querySelector('button[type="submit"]');
+  const originalText = submitBtn ? submitBtn.textContent : "";
+  if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.textContent = "Đang đăng nhập…";
+  }
   try {
     await signInWithEmailAndPassword(auth, $("emailInput").value.trim(), $("passwordInput").value);
   } catch (err) {
     loginError.textContent = err.message || "Đăng nhập thất bại.";
     loginError.classList.remove("hidden");
+  } finally {
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.textContent = originalText;
+    }
   }
 };
 

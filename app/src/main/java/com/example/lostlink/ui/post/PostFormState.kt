@@ -60,7 +60,7 @@ data class PostFormState(
     val imageUri: Uri? = null,
 
     // Khu vực
-    val areaChoice: AreaChoice = AreaChoice.KNOWN,
+    val areaChoice: AreaChoice = AreaChoice.UNKNOWN,
     val areaId: String? = null,
     val areaOtherText: String = "",
     val locationNote: String = "",

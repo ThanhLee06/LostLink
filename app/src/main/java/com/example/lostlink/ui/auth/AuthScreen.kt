@@ -419,7 +419,7 @@ fun AuthScreen(
                         color = DividerColor,
                     )
                     Text(
-                        text = "OR",
+                        text = "HOẶC",
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFFB0B4BC),
@@ -495,16 +495,18 @@ fun AuthScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = if (mode == AuthMode.LOGIN) "Don't have an account? " else "Already have an account? ",
+                        text = if (mode == AuthMode.LOGIN) "Chưa có tài khoản? " else "Đã có tài khoản? ",
                         fontSize = 12.sp,
                         color = TextMuted,
                     )
                     Text(
-                        text = if (mode == AuthMode.LOGIN) "Sign Up" else "Sign In",
+                        text = if (mode == AuthMode.LOGIN) "Đăng ký" else "Đăng nhập",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         color = TextDark,
-                        modifier = Modifier.clickable {
+                        modifier = Modifier
+                            .padding(vertical = 8.dp, horizontal = 4.dp)
+                            .clickable {
                             errorMessage = null
                             successMessage = null
                             showResendVerificationButton = false

@@ -203,6 +203,7 @@ fun SavedPostsScreen(
                                         isSaved = item.postId in state.savedPostIds,
                                         isSavePending = isPending,
                                         onToggleSave = { viewModel.toggleSave(item.postId) },
+                                        modifier = Modifier.animateItem(),
                                     )
                                 }
 

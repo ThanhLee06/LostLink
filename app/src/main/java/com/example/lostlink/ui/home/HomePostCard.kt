@@ -1,5 +1,8 @@
 package com.example.lostlink.ui.home
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -12,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -33,6 +37,7 @@ internal fun HomePostCard(
     isSaved: Boolean = false,
     isSavePending: Boolean = false,
     onToggleSave: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
     val largeText = LocalDensity.current.fontScale > 1.3f
@@ -76,11 +81,11 @@ internal fun HomePostCard(
             }
         }
     }
-    val modifier = Modifier.fillMaxWidth().testTag("post:${post.id}")
-    if (onClick != null) Surface(onClick = onClick, modifier = modifier.semantics {
+    val cardModifier = modifier.fillMaxWidth().testTag("post:${post.id}")
+    if (onClick != null) Surface(onClick = onClick, modifier = cardModifier.semantics {
         this.onClick(label = "Xem chi tiết ${post.title}", action = { onClick(); true })
     }, color = colors.surface, shape = HomeTokens.CardShape, border = BorderStroke(1.dp, colors.outlineVariant), content = body)
-    else Surface(modifier = modifier.semantics(mergeDescendants = true) {}, color = colors.surface,
+    else Surface(modifier = cardModifier.semantics(mergeDescendants = true) {}, color = colors.surface,
         shape = HomeTokens.CardShape, border = BorderStroke(1.dp, colors.outlineVariant), content = body)
 }
 
@@ -129,11 +134,19 @@ private fun SaveHeartButton(
     onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val heartScale by animateFloatAsState(
+        targetValue = if (isSaved) 1.15f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "saveHeartScale",
+    )
     IconButton(
         onClick = onClick,
         enabled = !isPending,
         modifier = Modifier
-            .size(36.dp)
+            .size(44.dp)
             .testTag("save-button:$postId")
             .semantics {
                 contentDescription = if (isSaved) "Bỏ thích bài đăng" else "Thích bài đăng"
@@ -143,7 +156,7 @@ private fun SaveHeartButton(
             imageVector = if (isSaved) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
             contentDescription = null,
             tint = if (isSaved) Color(0xFFE53935) else colors.onSurfaceVariant,
-            modifier = Modifier.size(22.dp),
+            modifier = Modifier.size(22.dp).scale(heartScale),
         )
     }
 }

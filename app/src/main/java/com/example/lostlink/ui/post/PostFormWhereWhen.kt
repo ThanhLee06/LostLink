@@ -81,10 +81,11 @@ private fun PostType.timeLabel() = when (this) {
 private val dateTimeFmt = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale("vi", "VN"))
 
 @Composable
-private fun BoxScope.ClickOverlay(onClick: () -> Unit) {
+private fun BoxScope.ClickOverlay(trailingClearInset: androidx.compose.ui.unit.Dp = 0.dp, onClick: () -> Unit) {
     Box(
         Modifier
             .matchParentSize()
+            .padding(end = trailingClearInset)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
@@ -530,7 +531,7 @@ private fun DateTimeField(
             colors = colors,
             modifier = Modifier.fillMaxWidth()
         )
-        ClickOverlay { showDate = true }
+        ClickOverlay(trailingClearInset = if (millis != null) 48.dp else 0.dp) { showDate = true }
     }
 
     if (showDate) {

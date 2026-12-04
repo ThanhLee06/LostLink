@@ -132,6 +132,18 @@ async def verify_token(token: str = Depends(_extract_token)) -> Dict[str, Any]:
         decoded: Dict[str, Any] = await asyncio.to_thread(
             fb_auth.verify_id_token, token, check_revoked=True
         )
+    except fb_auth.UserDisabledError:
+        raise ApiHTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User account is disabled.",
+            code="USER_DISABLED",
+        )
+    except fb_auth.RevokedIdTokenError:
+        raise ApiHTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token has been revoked.",
+            code="TOKEN_REVOKED",
+        )
     except Exception as exc:
         # Fallback to direct verification with Google's public certificates (handles real Firebase tokens)
         fallback = await asyncio.to_thread(
@@ -141,18 +153,6 @@ async def verify_token(token: str = Depends(_extract_token)) -> Dict[str, Any]:
             decoded = fallback
         else:
             logger.warning("Token verification failed (%s: %s)", type(exc).__name__, exc)
-            if isinstance(exc, fb_auth.UserDisabledError):
-                raise ApiHTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="User account is disabled.",
-                    code="USER_DISABLED",
-                )
-            if isinstance(exc, fb_auth.RevokedIdTokenError):
-                raise ApiHTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Token has been revoked.",
-                    code="TOKEN_REVOKED",
-                )
             if isinstance(exc, fb_auth.ExpiredIdTokenError):
                 raise ApiHTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,

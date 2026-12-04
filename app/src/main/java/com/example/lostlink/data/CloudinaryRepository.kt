@@ -85,12 +85,6 @@ class CloudinaryRepository(
                 IllegalArgumentException("Ảnh vượt quá giới hạn 5 MB."),
             )
         }
-        if (unsignedCloudName.isNotBlank() && unsignedUploadPreset.isNotBlank()) {
-            val unsignedResult = uploadUnsignedImageBytes(bytes, mimeType)
-            if (unsignedResult.isSuccess) {
-                return@withContext unsignedResult.map { it }
-            }
-        }
         uploadSignedImageBytes(cleanPostId, bytes, mimeType).map { it }
     }
 
