@@ -1,0 +1,30 @@
+services:
+  - type: web
+    name: lostlink-backend
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install --upgrade pip && pip install ".[media,ai]" "fastapi==0.165.0" "opentelemetry-api==1.45.2"
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.11
+      - key: APP_ENV
+        value: production
+      - key: USE_FIREBASE_EMULATOR
+        value: "false"
+      - key: FIREBASE_PROJECT_ID
+        value: lostlinkapp-9fd6e
+      - key: GOOGLE_APPLICATION_CREDENTIALS
+        value: /etc/secrets/serviceAccountKey.json
+      - key: CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_API_KEY
+        sync: false
+      - key: CLOUDINARY_API_SECRET
+        sync: false
+      - key: CLOUDINARY_UPLOAD_PRESET
+        sync: false
+      - key: CORS_ORIGINS
+        value: https://lostlink-backend-h0bp.onrender.com
