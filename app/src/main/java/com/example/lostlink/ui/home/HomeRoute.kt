@@ -4,16 +4,23 @@ package com.example.lostlink.ui.home
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -21,6 +28,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.lostlink.notification.NotificationPermissionEffect
 import com.example.lostlink.ui.myposts.MyPostsScreen
+import com.example.lostlink.ui.notifications.NotificationsScreen
+import com.example.lostlink.ui.notifications.NotificationsViewModel
 import com.example.lostlink.ui.profile.ProfileScreen
 import com.example.lostlink.ui.profile.ProfileViewModel
 import com.example.lostlink.ui.saved.SavedPostsScreen
@@ -50,6 +59,14 @@ fun HomeRoute(
     val savedScreens = rememberSaveableStateHolder()
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
+    val notificationsModel: NotificationsViewModel = viewModel()
+    val notificationsState by notificationsModel.state.collectAsState()
+    val activeVerifiedUid = model.accounts.currentUserId.takeIf {
+        model.state.allowed && model.accounts.isUserLoggedInAndVerified
+    }
+    LaunchedEffect(activeVerifiedUid) {
+        notificationsModel.bindUser(activeVerifiedUid)
+    }
 
     NotificationPermissionEffect(
         currentUserId = model.accounts.currentUserId,
@@ -81,7 +98,7 @@ fun HomeRoute(
 
     BackHandler(
         enabled = detailContent == null &&
-                (showMyPosts || showSavedPosts || selected == 4)
+                (showMyPosts || showSavedPosts || selected == 3 || selected == 4)
     ) {
         when {
             showMyPosts -> {
@@ -154,11 +171,10 @@ fun HomeRoute(
             }
 
             3 -> {
-                Toast.makeText(
-                    context,
-                    "Chức năng tin nhắn sẽ được bổ sung sau.",
-                    Toast.LENGTH_SHORT
-                ).show()
+                onReturnHome()
+                showMyPosts = false
+                showSavedPosts = false
+                selected = 3
             }
 
             4 -> {
@@ -185,6 +201,7 @@ fun HomeRoute(
                     accountOpen = isAccountTab,
                     signedIn = model.state.allowed,
                     accountAvailable = onSignOut != null,
+                    unreadNotifications = notificationsState.unreadCount,
                     onSelect = ::select
                 )
             }
@@ -197,12 +214,25 @@ fun HomeRoute(
                     .consumeWindowInsets(padding)
                     .imePadding()
             ) {
-                when {
-                    detailContent != null -> {
-                        detailContent()
+                val activePane = when {
+                    detailContent != null -> "detail"
+                    showMyPosts -> "myposts"
+                    showSavedPosts -> "saved"
+                    selected == 3 -> "notifications"
+                    selected == 4 && onSignOut != null -> "profile"
+                    else -> "home"
+                }
+                AnimatedContent(
+                    targetState = activePane,
+                    transitionSpec = { fadeIn() togetherWith fadeOut() },
+                    label = "homePaneTransition",
+                ) { pane ->
+                when (pane) {
+                    "detail" -> {
+                        detailContent?.invoke()
                     }
 
-                    showMyPosts -> {
+                    "myposts" -> {
                         MyPostsScreen(
                             currentUserId = model.accounts.currentUserId,
                             onBack = {
@@ -223,7 +253,7 @@ fun HomeRoute(
                         )
                     }
 
-                    showSavedPosts -> {
+                    "saved" -> {
                         SavedPostsScreen(
                             currentUserId = model.accounts.currentUserId,
                             onBack = { showSavedPosts = false },
@@ -231,7 +261,19 @@ fun HomeRoute(
                         )
                     }
 
-                    selected == 4 && onSignOut != null -> {
+                    "notifications" -> {
+                        NotificationsScreen(
+                            state = notificationsState,
+                            onOpenNotification = { item ->
+                                notificationsModel.markAsRead(item)
+                                onPost?.invoke(item.postId)
+                            },
+                            onMarkAllRead = notificationsModel::markAllAsRead,
+                            onDelete = notificationsModel::deleteNotification,
+                        )
+                    }
+
+                    "profile" -> {
                         savedScreens.SaveableStateProvider("profile") {
                             val profileViewModel =
                                 viewModel<ProfileViewModel>(factory = ProfileViewModel.factory(context))
@@ -244,9 +286,6 @@ fun HomeRoute(
                                     ),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    TextButton(onClick = { showMyPosts = true }) {
-                                        Text("Bài đăng của tôi")
-                                    }
                                     TextButton(onClick = { showSavedPosts = true }) {
                                         Text("Tin đã lưu")
                                     }
@@ -256,7 +295,7 @@ fun HomeRoute(
                                     ProfileScreen(
                                         viewModel = profileViewModel,
                                         onPost = { onPost?.invoke(it) },
-                                        onSignOut = { onSignOut() },
+                                        onSignOut = { onSignOut?.invoke() },
                                         onEditPost = onEditPost,
                                         onPostChanged = { postId, action ->
                                             if (action == "DELETED") {
@@ -317,6 +356,7 @@ fun HomeRoute(
                         }
                     }
                 }
+                }
             }
         }
     }
@@ -328,13 +368,14 @@ internal fun HomeNavigation(
     accountOpen: Boolean,
     signedIn: Boolean,
     accountAvailable: Boolean,
+    unreadNotifications: Int = 0,
     onSelect: (Int) -> Unit
 ) {
     val items = listOf(
         HomeIcon.HOME to "Trang chủ",
         HomeIcon.SEARCH to "Tìm tin",
         HomeIcon.ADD to "Đăng tin",
-        HomeIcon.CHAT to "Tin nhắn",
+        HomeIcon.BELL to "Thông báo",
         HomeIcon.PERSON to "Tài khoản"
     )
 
@@ -345,12 +386,17 @@ internal fun HomeNavigation(
         windowInsets = WindowInsets.navigationBars
     ) {
         items.forEachIndexed { index, (icon, label) ->
+            val isSelected = if (index == 4) {
+                accountOpen
+            } else {
+                selected == index && !accountOpen
+            }
+            val iconScale by animateFloatAsState(
+                targetValue = if (isSelected) 1.08f else 1f,
+                label = "navIconScale",
+            )
             NavigationBarItem(
-                selected = if (index == 4) {
-                    accountOpen
-                } else {
-                    selected == index && !accountOpen
-                },
+                selected = isSelected,
                 onClick = { onSelect(index) },
                 enabled = when (index) {
                     1, 2, 3 -> signedIn
@@ -361,18 +407,46 @@ internal fun HomeNavigation(
                     contentDescription = label
                 },
                 icon = {
-                    LineIcon(
-                        icon,
-                        LocalContentColor.current,
-                        Modifier.size(24.dp)
+                    val glyph: @Composable () -> Unit = {
+                        LineIcon(
+                            icon,
+                            LocalContentColor.current,
+                            Modifier.size(24.dp).scale(iconScale)
+                        )
+                    }
+                    if (index == 3 && unreadNotifications > 0) {
+                        BadgedBox(
+                            badge = {
+                                Badge {
+                                    Text(
+                                        text = if (unreadNotifications > 99) "99+" else unreadNotifications.toString()
+                                    )
+                                }
+                            }
+                        ) {
+                            glyph()
+                        }
+                    } else {
+                        glyph()
+                    }
+                },
+                label = {
+                    Text(
+                        text = label,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelSmall,
                     )
                 },
-                alwaysShowLabel = false,
+                alwaysShowLabel = true,
                 colors = NavigationBarItemDefaults.colors(
                     selectedIconColor = Color.White,
-                    indicatorColor = Color.Transparent,
-                    unselectedIconColor = Color.White,
-                    disabledIconColor = Color.White.copy(alpha = 0.4f)
+                    selectedTextColor = Color.White,
+                    indicatorColor = Color.White.copy(alpha = 0.16f),
+                    unselectedIconColor = Color.White.copy(alpha = 0.55f),
+                    unselectedTextColor = Color.White.copy(alpha = 0.55f),
+                    disabledIconColor = Color.White.copy(alpha = 0.3f),
+                    disabledTextColor = Color.White.copy(alpha = 0.3f),
                 )
             )
         }

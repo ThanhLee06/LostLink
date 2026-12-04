@@ -501,6 +501,7 @@ fun MyPostsScreen(
                             ) { post ->
                                 MyPostCard(
                                     post = post,
+                                    modifier = Modifier.animateItem(),
                                     moderationReason = state.moderationReasons[post.id],
                                     onClick = { onPostClick(post.id) },
                                     onEditClick = { if (!post.isHidden) onEditPostClick?.invoke(post) },
@@ -829,7 +830,7 @@ internal fun MyPostCard(
                     if (!isHidden) {
                         IconButton(
                             onClick = onEditClick,
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(44.dp)
                         ) {
                             Icon(
                                 Icons.Outlined.Edit,
@@ -841,7 +842,7 @@ internal fun MyPostCard(
                     }
                     IconButton(
                         onClick = onDeleteClick,
-                        modifier = Modifier.size(32.dp)
+                        modifier = Modifier.size(44.dp)
                     ) {
                         Icon(
                             Icons.Outlined.DeleteOutline,
