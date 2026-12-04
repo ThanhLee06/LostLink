@@ -1074,3 +1074,14 @@ async def test_search_job_dependency_defers_without_consuming_attempts_until_sea
     assert ev_done is not None
     assert ev_done["notifyJob"]["status"] == "DONE"
     assert "deferCount" not in ev_done["notifyJob"]
+
+    inbox_doc = (
+        fake_db.collection("users/uid-matched-student/notifications")
+        .document("post-new-found_v1_MATCH_SUGGESTION")
+        .get()
+        .to_dict()
+    )
+    assert inbox_doc is not None
+    assert inbox_doc["postId"] == "post-new-found"
+    assert inbox_doc["type"] == "MATCH_SUGGESTION"
+    assert inbox_doc["read"] is False

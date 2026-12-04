@@ -922,8 +922,8 @@ private fun ProfileHeaderCard(
                 OutlinedButton(
                     onClick = onEditName,
                     shape = RoundedCornerShape(20.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    modifier = Modifier.heightIn(min = 34.dp)
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    modifier = Modifier.heightIn(min = 44.dp)
                 ) {
                     Text("Chỉnh sửa", style = MaterialTheme.typography.labelMedium)
                 }
@@ -1184,7 +1184,7 @@ private fun HelpSupportDialog(
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Text(
-                    "• Email hỗ trợ: support@ut.edu.vn\n• Hotline: 1900 xxxx\n• Phòng làm việc: Văn phòng Đoàn Thanh niên UTH",
+                    "• Email hỗ trợ: support@ut.edu.vn\n• Kênh tiếp nhận: Phòng Công tác Sinh viên UTH\n• Phòng làm việc: Văn phòng Đoàn Thanh niên UTH",
                     style = MaterialTheme.typography.bodySmall
                 )
             }

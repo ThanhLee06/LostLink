@@ -1,6 +1,7 @@
 package com.example.lostlink.ui.post
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,6 +44,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import com.example.lostlink.BuildConfig
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
@@ -315,7 +317,7 @@ private fun PostFormBanner(
                 }
             }
 
-            if (onLoadSample != null) {
+            if (BuildConfig.DEBUG && onLoadSample != null) {
                 Surface(
                     onClick = onLoadSample,
                     shape = RoundedCornerShape(12.dp),
@@ -352,14 +354,14 @@ private fun PostFormProgressIndicator(state: PostFormState) {
         TimeMode.UNKNOWN -> true
     }
 
-    val filledSteps = listOfNotNull(
-        if (state.title.isNotBlank()) 1 else null,
-        if (state.categoryId != null) 2 else null,
-        if (state.imageUri != null) 3 else null,
-        if (state.description.isNotBlank()) 4 else null,
-        if (isAreaFilled) 5 else null,
-        if (isTimeFilled) 6 else null
-    ).size
+    val stepStates = listOf(
+        state.title.isNotBlank(),
+        state.categoryId != null,
+        state.imageUri != null,
+        state.description.isNotBlank(),
+        isAreaFilled,
+        isTimeFilled,
+    )
 
     Row(
         modifier = Modifier
@@ -370,16 +372,17 @@ private fun PostFormProgressIndicator(state: PostFormState) {
     ) {
         val labels = listOf("Tiêu đề", "Danh mục", "Ảnh", "Mô tả", "Khu vực", "Thời gian")
         labels.forEachIndexed { index, label ->
-            val isActive = index < filledSteps
+            val isActive = stepStates[index]
+            val dotColor by animateColorAsState(
+                targetValue = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                label = "stepDotColor",
+            )
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(
                     modifier = Modifier
                         .size(if (isActive) 10.dp else 8.dp)
                         .clip(CircleShape)
-                        .background(
-                            if (isActive) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.outlineVariant
-                        )
+                        .background(dotColor)
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
@@ -390,6 +393,7 @@ private fun PostFormProgressIndicator(state: PostFormState) {
                 )
             }
             if (index < labels.lastIndex) {
+                val connectorActive = isActive && stepStates[index + 1]
                 Box(
                     modifier = Modifier
                         .padding(horizontal = 4.dp, vertical = 0.dp)
@@ -398,7 +402,7 @@ private fun PostFormProgressIndicator(state: PostFormState) {
                         .align(Alignment.Top)
                         .padding(top = 4.dp)
                         .background(
-                            if (index < filledSteps) MaterialTheme.colorScheme.primary
+                            if (connectorActive) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.outlineVariant
                         )
                 )

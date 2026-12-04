@@ -8,9 +8,16 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.ui.Modifier
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.DisposableEffect
@@ -49,6 +56,7 @@ class MainActivity : ComponentActivity() {
     private val deepLinkAccounts by lazy { FirebaseAccountRepository() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
         super.onCreate(savedInstanceState)
         LostLinkMessagingService.checkMessagingAndFetchToken()
         if (savedInstanceState != null) {
@@ -87,7 +95,12 @@ class MainActivity : ComponentActivity() {
                 onDispose { auth.removeAuthStateListener(accountListener); auth.removeIdTokenListener(tokenListener) }
             }
 
-            if (accountId != null) key(accountId) {
+            AnimatedContent(
+                targetState = accountId != null,
+                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                label = "rootAuthTransition",
+            ) { isSignedIn ->
+            if (isSignedIn && accountId != null) key(accountId) {
                 var selectedPostId by rememberSaveable { mutableStateOf<String?>(null) }
                 var isCreatingPost by rememberSaveable { mutableStateOf(false) }
                 var editingPost by remember { mutableStateOf<HomePost?>(null) }
@@ -114,8 +127,24 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                if (isCreatingPost) {
-                    HomeTheme {
+                val subRoute = when {
+                    isCreatingPost -> "create"
+                    editingPost != null -> "edit"
+                    else -> "home"
+                }
+                AnimatedContent(
+                    targetState = subRoute,
+                    transitionSpec = {
+                        if (targetState == "home") {
+                            (fadeIn() + slideInHorizontally { -it / 6 }) togetherWith (fadeOut() + slideOutHorizontally { it / 6 })
+                        } else {
+                            (fadeIn() + slideInHorizontally { it / 6 }) togetherWith (fadeOut() + slideOutHorizontally { -it / 6 })
+                        }
+                    },
+                    label = "rootSubRouteTransition",
+                ) { route ->
+                when (route) {
+                    "create" -> HomeTheme {
                         PostFormScreen(
                             uid = accountId,
                             onLeave = { isCreatingPost = false },
@@ -128,21 +157,21 @@ class MainActivity : ComponentActivity() {
                             }
                         )
                     }
-                } else if (editingPost != null) {
-                    HomeTheme {
-                        EditPostScreen(
-                            post = editingPost!!,
-                            onBack = { editingPost = null },
-                            onSaveSuccess = {
-                                editingPost = null
-                                model.refreshAfterPostModified()
-                                detailModel.retry()
-                            },
-                            modifier = Modifier.fillMaxSize().safeDrawingPadding().imePadding()
-                        )
+                    "edit" -> HomeTheme {
+                        editingPost?.let { postToEdit ->
+                            EditPostScreen(
+                                post = postToEdit,
+                                onBack = { editingPost = null },
+                                onSaveSuccess = {
+                                    editingPost = null
+                                    model.refreshAfterPostModified()
+                                    detailModel.retry()
+                                },
+                                modifier = Modifier.fillMaxSize().safeDrawingPadding().imePadding()
+                            )
+                        }
                     }
-                } else {
-                    HomeRoute(
+                    else -> HomeRoute(
                         model = model,
                         onPost = { selectedPostId = it },
                         onCreatePost = { lost ->
@@ -217,6 +246,7 @@ class MainActivity : ComponentActivity() {
                         }
                     )
                 }
+                }
             } else {
                 AuthScreen(
                     accounts = accounts,
@@ -224,6 +254,7 @@ class MainActivity : ComponentActivity() {
                         accountId = activeAccount()
                     }
                 )
+            }
             }
         }
     }

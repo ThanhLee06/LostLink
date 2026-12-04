@@ -155,3 +155,31 @@ def test_init_firebase_emulator_succeeds_with_anonymous_credentials(
     init_firebase()
     db = get_firestore()
     assert db.project == "demo-lostlink"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("exc", "expected_status", "expected_code"),
+    [
+        (fb_auth.UserDisabledError("disabled"), 403, "USER_DISABLED"),
+        (fb_auth.RevokedIdTokenError("revoked"), 401, "TOKEN_REVOKED"),
+    ],
+)
+async def test_verify_token_does_not_fallback_on_disabled_or_revoked(
+    monkeypatch: pytest.MonkeyPatch,
+    exc: Exception,
+    expected_status: int,
+    expected_code: str,
+) -> None:
+    import app.core.auth as auth_mod
+
+    monkeypatch.setattr(fb_auth, "verify_id_token", lambda *_a, **_kw: (_ for _ in ()).throw(exc))
+    monkeypatch.setattr(
+        auth_mod,
+        "_verify_with_google_certs",
+        lambda *_a, **_kw: {"uid": "should-not-bypass", "email": "sv@ut.edu.vn"},
+    )
+    with pytest.raises(ApiHTTPException) as err:
+        await verify_token("revoked-or-disabled-token")
+    assert err.value.status_code == expected_status
+    assert err.value.code == expected_code
