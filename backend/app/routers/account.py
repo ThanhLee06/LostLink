@@ -1,16 +1,10 @@
-"""
-app/routers/account.py — /api/v1/account/* endpoints.
-
-Accessible to verified @ut.edu.vn students INCLUDING accounts in DELETING
-state (`require_verified_student`), per docs/Contract-B0-Schema.md §3.7 & §4.2.
-"""
 from __future__ import annotations
 
 import asyncio
 from datetime import datetime
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Request, Response, status
 
 from app.core.auth import (
     get_account_status,
@@ -25,6 +19,7 @@ from app.schemas.account import (
     AccountStateResponse,
     AccountStateStatus,
     DeletionRequestResponse,
+    DeletionRequestStatus,
 )
 from app.services.account_deletion_service import initiate_account_deletion
 
@@ -69,7 +64,6 @@ def _read_deletion_request_doc(uid: str) -> Optional[DeletionRequestResponse]:
 async def get_account_state(
     decoded: Dict[str, Any] = Depends(require_verified_student),
 ) -> AccountStateResponse:
-    """Return the caller's current account state (ACTIVE/DELETING/DELETED)."""
     uid: str = decoded["uid"]
     return await asyncio.to_thread(_read_account_state_doc, uid)
 
@@ -78,7 +72,6 @@ async def get_account_state(
 async def get_deletion_request(
     decoded: Dict[str, Any] = Depends(require_verified_student),
 ) -> DeletionRequestResponse:
-    """Return the caller's deletion_requests/{uid} progress document."""
     uid: str = decoded["uid"]
     result = await asyncio.to_thread(_read_deletion_request_doc, uid)
     if result is None:
@@ -97,17 +90,12 @@ async def get_deletion_request(
     responses={200: {"model": AccountDeletionInitResponse}},
 )
 async def initiate_deletion(
+    request: Request,
     body: AccountDeletionInitRequest,
     response: Response,
     decoded: Dict[str, Any] = Depends(require_recent_verified_student),
 ) -> AccountDeletionInitResponse:
-    """
-    ST35 — Start account deletion (requires re-authentication within the configured window).
-
-    Locks account_states/{uid} = DELETING, creates the idempotent deletion_requests/{uid}
-    job, hides the account's posts and revokes refresh tokens. 202 on first request,
-    200 when re-submitted (idempotent; resumes unfinished lock steps).
-    """
+    """ST35 — Lock account, hide posts, revoke tokens, and queue async deletion."""
     if body.confirm is not True:
         raise ApiHTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -119,5 +107,9 @@ async def initiate_deletion(
     http_status, result = await initiate_account_deletion(
         uid=uid, email=email, reason=body.reason
     )
+    if result.deletion_status == DeletionRequestStatus.QUEUED:
+        worker_loop = getattr(request.app.state, "worker_loop", None)
+        if worker_loop is not None:
+            worker_loop.wake()
     response.status_code = http_status
     return result

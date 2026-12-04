@@ -1,13 +1,3 @@
-"""
-app/worker/runner.py — Fair round-robin outbox event sweep, abandoned-media cleanup,
-bounded drain helper, and cooperative background WorkerLoop.
-
-Operational note (Render Free / single-instance hosting):
-- `WorkerLoop` uses `asyncio.Event` with exponential backoff + jitter and runs ONLY
-  while the FastAPI process / standalone worker process is awake. When an instance
-  sleeps, work resumes on startup recovery (`recover_pending_on_boot`) or external
-  `POST /api/v1/events/wake` triggers.
-"""
 from __future__ import annotations
 
 import asyncio
@@ -26,6 +16,12 @@ from google.cloud.firestore_v1 import FieldFilter, Query
 from app.core.config import get_settings
 from app.core.errors import redact_sensitive_text
 from app.worker.claim import ClaimError, TokenMismatchError, claim_job, fail_job
+from app.worker.handlers.account_deletion_handler import (
+    claim_deletion_cleanup_job,
+    fail_deletion_cleanup_job,
+    handle_account_deletion_job,
+    query_candidate_deletion_uids,
+)
 from app.worker.handlers.media_cleanup_handler import (
     _cleanup_claimed_abandoned_asset,
     _query_abandoned_or_pending_media_ids,
@@ -37,19 +33,18 @@ from app.worker.handlers.search_index_handler import handle_search_job
 logger = logging.getLogger(__name__)
 
 _ABANDONED_MEDIA_LANE = "__abandonedMedia__"
+_ACCOUNT_DELETION_LANE = "__accountDeletion__"
 _batch_rotation_lock = threading.Lock()
 _batch_rotation_cursor: int = 0
 
 
 def reset_worker_scheduler_for_tests() -> None:
-    """Reset the fair-rotation lane cursor between unit tests."""
     global _batch_rotation_cursor
     with _batch_rotation_lock:
         _batch_rotation_cursor = 0
 
 JobHandler = Callable[[FirestoreClient, str, Dict[str, Any], str], Awaitable[str]]
 
-# searchJob, notifyJob, and mediaCleanupJob are active.
 DEFAULT_HANDLERS: Dict[str, Optional[JobHandler]] = {
     "searchJob": handle_search_job,
     "notifyJob": handle_notify_job,
@@ -71,10 +66,6 @@ def _query_candidates_for_job(
     limit: int,
     now: datetime,
 ) -> List[Tuple[str, Dict[str, Any]]]:
-    """
-    Paginate PENDING (respecting nextRetryAt without head-of-line starvation)
-    and expired PROCESSING events for *job_name* within *limit*.
-    """
     if limit <= 0:
         return []
 
@@ -85,7 +76,6 @@ def _query_candidates_for_job(
     page_size = min(max(limit * 4, 25), 50)
     max_scan = max(limit * 50, 500)
 
-    # 1. Paginate PENDING events ordered by createdAt, skipping backoff head docs.
     scanned_pending = 0
     last_pending_snap: Any = None
     while len(results) < limit and scanned_pending < max_scan:
@@ -141,7 +131,6 @@ def _query_candidates_for_job(
         if len(page) < page_size:
             break
 
-    # 2. Paginate expired PROCESSING leases if capacity remains.
     scanned_expired = 0
     last_expired_snap: Any = None
     while len(results) < limit and scanned_expired < max_scan:
@@ -179,7 +168,6 @@ async def _execute_one_abandoned_asset(
     cutoff: datetime,
     now: Optional[datetime] = None,
 ) -> bool:
-    """Attempt transactional claim + Cloudinary cleanup for one abandoned/pending asset."""
     return await _cleanup_claimed_abandoned_asset(
         db,
         asset_id=asset_id,
@@ -196,11 +184,9 @@ async def run_batch(
     lease_seconds: Optional[int] = None,
     handlers: Optional[Dict[str, Optional[JobHandler]]] = None,
     include_media_sweep: bool = True,
+    include_account_deletions: bool = True,
 ) -> int:
-    """
-    Claim and execute up to *batch_size* eligible jobs using round-robin fairness
-    across enabled handlers (and abandoned draft media when mediaCleanupJob is active).
-    """
+    """Claim and execute up to *batch_size* eligible background jobs across active lanes."""
     settings = get_settings()
     effective_limit = batch_size if batch_size is not None else settings.worker_batch_limit
     effective_lease = (
@@ -239,9 +225,22 @@ async def run_batch(
         )
         abandoned_queue = deque(abandoned_ids)
 
+    deletion_queue: Deque[str] = deque()
+    deletion_enabled = include_account_deletions and handlers is None
+    if deletion_enabled:
+        deletion_uids = await asyncio.to_thread(
+            query_candidate_deletion_uids,
+            db,
+            limit=effective_limit,
+            now=now,
+        )
+        deletion_queue = deque(deletion_uids)
+
     lanes = list(active_handlers.keys())
     if sweep_enabled:
         lanes.append(_ABANDONED_MEDIA_LANE)
+    if deletion_enabled:
+        lanes.append(_ACCOUNT_DELETION_LANE)
 
     global _batch_rotation_cursor
     with _batch_rotation_lock:
@@ -252,12 +251,56 @@ async def run_batch(
     processed = 0
 
     while processed < effective_limit and (
-        any(queues.values()) or bool(abandoned_queue)
+        any(queues.values()) or bool(abandoned_queue) or bool(deletion_queue)
     ):
         made_progress = False
         for lane_name in ordered_lanes:
             if processed >= effective_limit:
                 break
+
+            if lane_name == _ACCOUNT_DELETION_LANE:
+                while deletion_queue:
+                    target_uid = deletion_queue.popleft()
+                    try:
+                        claim_token = await asyncio.to_thread(
+                            claim_deletion_cleanup_job,
+                            db,
+                            target_uid,
+                            effective_worker_id,
+                            effective_lease,
+                        )
+                    except ClaimError:
+                        continue
+
+                    processed += 1
+                    made_progress = True
+                    try:
+                        await handle_account_deletion_job(db, target_uid, claim_token)
+                    except TokenMismatchError as exc:
+                        logger.warning(
+                            "Worker %s lost/expired deletion lease for %s (%s)",
+                            effective_worker_id,
+                            target_uid,
+                            type(exc).__name__,
+                        )
+                    except Exception as exc:
+                        redacted_err = redact_sensitive_text(str(exc), max_length=300)
+                        logger.warning(
+                            "Worker %s failed account deletion %s (%s: %s)",
+                            effective_worker_id,
+                            target_uid,
+                            type(exc).__name__,
+                            redacted_err,
+                        )
+                        await asyncio.to_thread(
+                            fail_deletion_cleanup_job,
+                            db,
+                            target_uid,
+                            claim_token,
+                            redacted_err,
+                        )
+                    break
+                continue
 
             if lane_name == _ABANDONED_MEDIA_LANE:
                 while abandoned_queue:
@@ -333,11 +376,8 @@ async def drain_until_idle(
     lease_seconds: Optional[int] = None,
     handlers: Optional[Dict[str, Optional[JobHandler]]] = None,
     include_media_sweep: bool = True,
+    include_account_deletions: bool = True,
 ) -> int:
-    """
-    Repeatedly execute bounded `run_batch` sweeps until a sweep processes 0 items
-    or `max_batches` is reached.
-    """
     total = 0
     for _ in range(max(1, max_batches)):
         count = await run_batch(
@@ -347,6 +387,7 @@ async def drain_until_idle(
             lease_seconds=lease_seconds,
             handlers=handlers,
             include_media_sweep=include_media_sweep,
+            include_account_deletions=include_account_deletions,
         )
         total += count
         if count == 0:
@@ -367,14 +408,6 @@ async def recover_pending_on_boot(db: FirestoreClient) -> int:
 
 
 class WorkerLoop:
-    """
-    Cooperative asyncio worker loop driven by wake/stop Events with exponential
-    backoff + jitter when idle (no busy-looping).
-
-    Note: In-process loops only execute while the host instance is awake (e.g., on
-    Render Free, sleeping instances rely on startup recovery and `/events/wake`).
-    """
-
     def __init__(
         self,
         db: FirestoreClient,
@@ -482,7 +515,6 @@ class WorkerLoop:
 
             if processed > 0:
                 backoff = self.min_poll_seconds
-                # If wake was signaled mid-drain, continue promptly without sleeping.
                 if self._wake_event.is_set():
                     await asyncio.sleep(0)
                     continue
