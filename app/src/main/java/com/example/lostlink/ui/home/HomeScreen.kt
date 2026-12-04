@@ -13,6 +13,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -27,7 +28,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     state: HomeState,
@@ -123,7 +124,7 @@ fun HomeScreen(
         if (searchRequest > consumedSearchRequest && state.allowed) {
             consumedSearchRequest = searchRequest
             withFrameNanos { }
-            listState.scrollToItem(1)
+            listState.animateScrollToItem(1)
             withFrameNanos { }
             focusRequester.requestFocus()
             keyboard?.show()
@@ -139,7 +140,7 @@ fun HomeScreen(
             focusManager.clearFocus()
             keyboard?.hide()
             withFrameNanos { }
-            listState.scrollToItem(0)
+            listState.animateScrollToItem(0)
             consumedHomeRequest = homeRequest
         }
     }
@@ -188,13 +189,19 @@ fun HomeScreen(
             }
         }
 
-        LazyColumn(
-            state = listState,
+        PullToRefreshBox(
+            isRefreshing = state.loading && state.posts.isNotEmpty() && !lastLoadWasMore,
+            onRefresh = { refresh() },
             modifier = Modifier
                 .fillMaxHeight()
                 .widthIn(max = HomeTokens.MaxWidth)
                 .fillMaxWidth()
-                .align(Alignment.TopCenter)
+                .align(Alignment.TopCenter),
+        ) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
                 .testTag("home-list"),
             contentPadding = PaddingValues(horizontal = gutter, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -368,6 +375,7 @@ fun HomeScreen(
                         onToggleSave = if (onToggleSave != null && state.allowed) {
                             { onToggleSave(post) }
                         } else null,
+                        modifier = Modifier.animateItem(),
                     )
                 }
                 if (state.search.hasMore) {
@@ -453,6 +461,7 @@ fun HomeScreen(
                         onToggleSave = if (onToggleSave != null && state.allowed) {
                             { onToggleSave(post) }
                         } else null,
+                        modifier = Modifier.animateItem(),
                     )
                 }
                 if (state.posts.isNotEmpty() || state.hasMore) {
@@ -510,6 +519,7 @@ fun HomeScreen(
                     )
                 }
             }
+        }
         }
     }
 }

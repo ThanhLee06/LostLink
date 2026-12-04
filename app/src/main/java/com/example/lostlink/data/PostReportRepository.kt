@@ -55,6 +55,8 @@ enum class ReportReason(
 enum class ReportStatus(val code: String, val label: String) {
     PENDING("PENDING", "Đang chờ duyệt"),
     RESOLVED_HIDDEN("RESOLVED_HIDDEN", "Đã xử lý (Đã ẩn bài viết)"),
+    RESOLVED_RESTORED("RESOLVED_RESTORED", "Đã xử lý (Khôi phục bài viết)"),
+    DISMISSED("DISMISSED", "Đã xử lý (Đóng báo cáo)"),
     REJECTED("REJECTED", "Đã xử lý (Từ chối báo cáo)");
 
     val isProcessed: Boolean get() = this != PENDING

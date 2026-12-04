@@ -717,6 +717,48 @@ def _default_match_suggestion_provider(
     return results
 
 
+def _persist_user_notification_sync(
+    db: FirestoreClient,
+    *,
+    target_uid: str,
+    notification_type: NotificationType | str,
+    post_id: str,
+    title: str,
+    body: str,
+    event_id: str,
+) -> bool:
+    """Idempotently persist an in-app notification under users/{uid}/notifications/{event_id}_{type}."""
+    type_str = (
+        notification_type.value
+        if isinstance(notification_type, NotificationType)
+        else str(notification_type).strip()
+    )
+    doc_id = f"{event_id}_{type_str}"
+    user_ref = db.collection("users").document(target_uid)
+    notif_col = (
+        user_ref.collection("notifications")
+        if hasattr(user_ref, "collection")
+        else db.collection(f"users/{target_uid}/notifications")
+    )
+    notif_ref = notif_col.document(doc_id)
+    snap = notif_ref.get()
+    if getattr(snap, "exists", False):
+        return False
+    notif_ref.set(
+        {
+            "notificationId": doc_id,
+            "type": type_str,
+            "postId": post_id,
+            "title": title,
+            "body": body,
+            "eventId": event_id,
+            "read": False,
+            "createdAt": _fs.SERVER_TIMESTAMP,
+        }
+    )
+    return True
+
+
 async def send_notification_to_user(
     db: FirestoreClient,
     *,
@@ -1232,6 +1274,17 @@ async def handle_notify_job(
             already_succeeded_installations=already_for_uid,
             send_fn=send_fn,
         )
+        if dispatch_res.skipped_reason in (None, "NO_ACTIVE_TOKENS"):
+            await asyncio.to_thread(
+                _persist_user_notification_sync,
+                db,
+                target_uid=item.target_uid,
+                notification_type=item.notification_type,
+                post_id=item.post_id,
+                title=item.title,
+                body=item.body,
+                event_id=event_id,
+            )
 
         new_keys = {
             f"{item.target_uid}:{inst_id}"
