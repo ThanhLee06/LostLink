@@ -31,6 +31,7 @@ from app.main import create_app  # noqa: E402
 from app.services import media_service  # noqa: E402
 from app.services.migration_service import run_backfill  # noqa: E402
 from app.worker.runner import drain_until_idle  # noqa: E402
+import asyncio  # noqa: E402
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("LOSTLINK_RUN_EMULATOR_INTEGRATION") != "1",
@@ -428,3 +429,90 @@ def test_b0_t12_backfill_dry_run_and_idempotent_apply_on_real_emulator(emulator_
     apply_2 = run_backfill(db, apply=True, run_id="stage5-apply-2")
     assert apply_2.updated == 0
     assert apply_2.unchanged == 1
+
+
+def test_account_deletion_deferred_media_and_email_reregistration_on_emulator(
+    emulator_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, db = emulator_app
+    client = TestClient(app)
+    email = "reregister@ut.edu.vn"
+    old_uid, old_token = _create_emulator_user(email)
+
+    post_id = "post-del-emu-1"
+    asset_id = "asset-del-emu-1"
+    public_id = f"lostlink/{old_uid}/{asset_id}"
+    now = datetime.now(tz=timezone.utc)
+    db.collection("media_assets").document(asset_id).set(
+        {
+            "assetId": asset_id,
+            "ownerUid": old_uid,
+            "postId": post_id,
+            "cloudinaryPublicId": public_id,
+            "secureUrl": f"https://res.cloudinary.com/demo-cloud/image/upload/v1/{public_id}.jpg",
+            "status": "READY",
+            "cleanupPending": False,
+            "createdAt": now,
+        }
+    )
+    _seed_visible_post_with_event(
+        db,
+        post_id=post_id,
+        author_id=old_uid,
+        media_asset_ids=[asset_id],
+    )
+
+    init_res = client.post(
+        "/api/v1/account/deletion",
+        json={"confirm": True, "reason": "emulator test"},
+        headers={"Authorization": f"Bearer {old_token}"},
+    )
+    assert init_res.status_code == 202
+    assert init_res.json()["deletionStatus"] == "QUEUED"
+
+    monkeypatch.setenv("CLOUDINARY_API_KEY", "")
+    monkeypatch.setenv("CLOUDINARY_API_SECRET", "")
+    get_settings.cache_clear()
+
+    asyncio.run(drain_until_idle(db))
+
+    with pytest.raises(fb_auth.UserNotFoundError):
+        fb_auth.get_user(old_uid)
+
+    new_uid, new_token = _create_emulator_user(email)
+    assert new_uid != old_uid
+    state_res = client.get(
+        "/api/v1/account/state",
+        headers={"Authorization": f"Bearer {new_token}"},
+    )
+    assert state_res.status_code == 200
+    assert state_res.json()["status"] == "ACTIVE"
+
+    req_mid = db.collection("deletion_requests").document(old_uid).get().to_dict()
+    assert req_mid is not None and req_mid["status"] == "CLEANING"
+    assert db.collection("account_states").document(old_uid).get().to_dict()["status"] == "DELETING"
+    asset_mid = db.collection("media_assets").document(asset_id).get().to_dict()
+    assert asset_mid is not None and asset_mid["cleanupPending"] is True
+    assert asset_mid["cloudinaryPublicId"] == public_id
+
+    destroyed: List[str] = []
+
+    async def _mock_destroy(pid: str, settings: Any) -> bool:
+        destroyed.append(pid)
+        return True
+
+    monkeypatch.setattr(media_service, "delete_cloudinary_asset", _mock_destroy)
+    past = datetime.now(tz=timezone.utc) - timedelta(seconds=5)
+    db.collection("media_assets").document(asset_id).update({"nextCleanupAt": past})
+    db.collection("deletion_requests").document(old_uid).update({"cleanupJob.nextRetryAt": past})
+
+    asyncio.run(drain_until_idle(db))
+
+    assert destroyed == [public_id]
+    assert db.collection("media_assets").document(asset_id).get().to_dict()["status"] == "DELETED"
+    assert db.collection("deletion_requests").document(old_uid).get().to_dict()["status"] == "COMPLETED"
+    assert db.collection("account_states").document(old_uid).get().to_dict()["status"] == "DELETED"
+    assert client.get(
+        "/api/v1/account/state",
+        headers={"Authorization": f"Bearer {new_token}"},
+    ).json()["status"] == "ACTIVE"
